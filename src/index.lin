@@ -1,0 +1,123 @@
+// Everything a caller needs under one import.
+//
+// `loadGtfs` and `plan` are overloaded, which cannot be re-exported, so they are wrapped. A function
+// called through this module is an indirect call, so code that calls one in a hot loop imports the
+// declaring module too.
+
+import { DateNumber as DateNumber0, StopID as StopID0, StopTime as StopTime0, Time as Time0, Transfer as Transfer0, Trip as Trip0 } from "../lin_modules/gtfs-lin/src/gtfs"
+import { GTFSFeed as GTFSFeed0 } from "../lin_modules/gtfs-lin/src/gtfs-loader"
+import { GtfsData as GtfsData0, Position as Position0, toGtfsData as toGtfsData0, loadGtfs as readGtfs } from "./gtfs/gtfs-loader"
+import { StopIdx as StopIdx0, StopTable as StopTable0, UNKNOWN_STOP as UNKNOWN_STOP0, stopTable as stopTable0, intern as intern0, indexOf as indexOf0, nameOf as nameOf0, size as size0 } from "./gtfs/stop-table"
+import { PrepareOptions as PrepareOptions0, TrexData as TrexData0, prepare as prepare0, savePreparation as savePreparation0, loadPreparation as loadPreparation0 } from "./trex/preparation"
+import { TrexAlgorithm as TrexAlgorithm0, trexAlgorithm as trexAlgorithm0, departAfter as departAfter0, range as range0 } from "./trex/trex-algorithm"
+import { Timetable as Timetable0, buildTimetable as buildTimetable0 } from "./trex/timetable"
+import { Overlays as Overlays0 } from "./trex/overlays"
+import { Transfers as Transfers0 } from "./trex/transfers"
+import { Walks as Walks0 } from "./trex/footpaths"
+import { Connection as Connection0, Ride as Ride0, Walk as Walk0, Result as Result0, isWalk as isWalk0 } from "./journey/connection"
+import { AnyLeg as AnyLeg0, Journey as Journey0, Leg as Leg0, TimetableLeg as TimetableLeg0, isTransfer as isTransfer0, journeyToString as journeyToString0 } from "./journey/journey"
+import { JourneyFactory as JourneyFactory0, journeyFactory as journeyFactory0, getJourney as getJourney0 } from "./journey/journey-factory"
+import { Trex as Trex0, Stations as Stations0, trex as trex0 } from "./query/trex"
+import { JourneyFilter as JourneyFilter0 } from "./query/journey-filter"
+import { FilterCriteria as FilterCriteria0, earliestArrival as earliestArrival0, leastChanges as leastChanges0, multipleCriteriaFilter as multipleCriteriaFilter0 } from "./query/multiple-criteria-filter"
+import { DepartAfterQuery as DepartAfterQuery0, departAfterQuery as departAfterQuery0, plan as planDepartAfter } from "./query/depart-after-query"
+import { RangeQuery as RangeQuery0, rangeQuery as rangeQuery0, plan as planRange } from "./query/range-query"
+import { Date } from "std/datetime"
+
+export type DateNumber = DateNumber0
+export type StopID = StopID0
+export type StopTime = StopTime0
+export type Time = Time0
+export type Transfer = Transfer0
+export type Trip = Trip0
+
+export type GTFSFeed = GTFSFeed0
+
+export type GtfsData = GtfsData0
+export type Position = Position0
+
+export val toGtfsData = toGtfsData0
+
+export val loadGtfs = (path: String): GtfsData | Error => readGtfs(path)
+
+export val loadGtfs = (bytes: UInt8[]): GtfsData | Error => readGtfs(bytes)
+
+export val loadGtfs = (stream: Stream<UInt8[]>): GtfsData | Error => readGtfs(stream)
+
+export type StopIdx = StopIdx0
+export type StopTable = StopTable0
+
+export val UNKNOWN_STOP = UNKNOWN_STOP0
+export val stopTable = stopTable0
+export val intern = intern0
+export val indexOf = indexOf0
+export val nameOf = nameOf0
+export val size = size0
+
+export type PrepareOptions = PrepareOptions0
+export type TrexData = TrexData0
+
+export val prepare = prepare0
+export val savePreparation = savePreparation0
+export val loadPreparation = loadPreparation0
+
+export type TrexAlgorithm = TrexAlgorithm0
+
+export val trexAlgorithm = trexAlgorithm0
+export val departAfter = departAfter0
+export val range = range0
+
+export type Timetable = Timetable0
+
+export val buildTimetable = buildTimetable0
+
+export type Overlays = Overlays0
+
+export type Transfers = Transfers0
+
+export type Walks = Walks0
+
+export type Connection = Connection0
+export type Ride = Ride0
+export type Walk = Walk0
+export type Result = Result0
+
+export val isWalk = isWalk0
+
+export type AnyLeg = AnyLeg0
+export type Journey = Journey0
+export type Leg = Leg0
+export type TimetableLeg = TimetableLeg0
+
+export val isTransfer = isTransfer0
+export val journeyToString = journeyToString0
+
+export type JourneyFactory = JourneyFactory0
+
+export val journeyFactory = journeyFactory0
+export val getJourney = getJourney0
+
+export type Trex = Trex0
+export type Stations = Stations0
+
+export val trex = trex0
+
+export type JourneyFilter = JourneyFilter0
+
+export type FilterCriteria = FilterCriteria0
+
+export val earliestArrival = earliestArrival0
+export val leastChanges = leastChanges0
+export val multipleCriteriaFilter = multipleCriteriaFilter0
+
+export type DepartAfterQuery = DepartAfterQuery0
+export type RangeQuery = RangeQuery0
+
+export val departAfterQuery = departAfterQuery0
+export val rangeQuery = rangeQuery0
+
+export val plan = (query: DepartAfterQuery, origins: StopID[], destinations: StopID[], date: Date, time: Time): Journey[] | Error =>
+  planDepartAfter(query, origins, destinations, date, time)
+
+export val plan = (query: RangeQuery, origins: StopID[], destinations: StopID[], date: Date, time: Time = 0, endTime: Time = 86399): Journey[] | Error =>
+  planRange(query, origins, destinations, date, time, endTime)

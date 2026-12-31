@@ -1,0 +1,89 @@
+// Creates journeys from the connections the algorithm finds.
+
+import { length, push, reverse, slice } from "std/array"
+import { findMap, flatMap, map } from "std/iter"
+import { StopTime, Time } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { nameOf } from "../gtfs/stop-table"
+import { footpathsOf } from "../trex/footpaths"
+import { TrexData } from "../trex/preparation"
+import { Connection, Ride } from "./connection"
+import { AnyLeg, Journey, Transfer } from "./journey"
+
+export type JourneyFactory = { "data": TrexData }
+
+export val journeyFactory = (data: TrexData): JourneyFactory => { "data": data }
+
+// The journey of the connections. One that is walked all the way leaves at `time`.
+export val getJourney = (factory: JourneyFactory, connections: Connection[], time: Time): Journey =>
+  val data = factory["data"]
+  val legs: AnyLeg[] = connections.flatMap((connection): AnyLeg[] =>
+    match connection
+      is Ride => [toLeg(data, connection)]
+      else => toTransfers(data, connection["walk"])
+  )
+
+  return {
+    "origin": legs[0]["origin"],
+    "destination": legs[length(legs) - 1]["destination"],
+    "departureTime": getDepartureTime(legs, time),
+    "arrivalTime": getArrivalTime(legs, time),
+    "legs": legs
+  }
+
+// A walk is a leg for each footpath of the feed it takes.
+val toTransfers = (data: TrexData, walk: Int32): AnyLeg[] =>
+  val gtfs = data["gtfs"]
+  return footpathsOf(data["timetable"]["walks"], walk, gtfs).map((footpath): AnyLeg => gtfs["transfers"][footpath])
+
+// The stop times of a leg are the feed's own, so a leg between two stations still says which
+// platform it uses at each end. Those of a trip of the day before are put on the clock of the date.
+val toLeg = (data: TrexData, ride: Ride): AnyLeg =>
+  val gtfs = data["gtfs"]
+  val timetable = data["timetable"]
+  val board = ride["board"]
+  val alight = ride["alight"]
+  val trip = timetable["eventTrip"][board]
+  val source = timetable["tripSource"][trip]
+  val shift = timetable["tripShift"][trip]
+  val first = timetable["tripEvent"][trip]
+  val calls = gtfs["calls"][source].slice(board - first, alight - first + 1)
+
+  return {
+    "origin": gtfs["stopTable"].nameOf(timetable["eventStation"][board]),
+    "destination": gtfs["stopTable"].nameOf(timetable["eventStation"][alight]),
+    "trip": gtfs["trips"][source],
+    "stopTimes": if shift == 0 then calls else calls.map(call => shifted(call, shift))
+  }
+
+val shifted = (call: StopTime, shift: Int32): StopTime =>
+  {
+    ...call,
+    "arrivalTime": call["arrivalTime"] + shift,
+    "departureTime": call["departureTime"] + shift
+  }
+
+// The first vehicle's departure, less the walking before it
+val getDepartureTime = (legs: AnyLeg[], time: Time): Time =>
+  var walking = 0
+
+  return legs.findMap(leg =>
+    match leg
+      is Transfer =>
+        walking = walking + leg["duration"]
+        return null
+      else => leg["stopTimes"][0]["departureTime"] - walking
+  ) ?? time
+
+// The last vehicle's arrival, plus the walking after it
+val getArrivalTime = (legs: AnyLeg[], time: Time): Time =>
+  var walking = 0
+
+  return legs
+    .reverse()
+    .findMap(leg =>
+      match leg
+        is Transfer =>
+          walking = walking + leg["duration"]
+          return null
+        else => leg["stopTimes"][length(leg["stopTimes"]) - 1]["arrivalTime"] + walking
+    ) ?? time + walking

@@ -1,0 +1,45 @@
+// The algorithm over one preparation, asked about stations by code and about the date it was made
+// for. It holds the memory of its queries, so each thread makes its own.
+
+import { length, unique } from "std/array"
+import { filter, map, some } from "std/iter"
+import { Date } from "std/datetime"
+import { error } from "std/object"
+import { StopID } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { getDateNumber } from "../../lin_modules/gtfs-lin/src/date-util"
+import { StopIdx, UNKNOWN_STOP, indexOf } from "../gtfs/stop-table"
+import { TrexData } from "../trex/preparation"
+import { TrexAlgorithm, trexAlgorithm } from "../trex/trex-algorithm"
+
+export type Trex = { "data": TrexData, "algorithm": TrexAlgorithm }
+
+export type Stations = { "from": StopIdx[], "to": StopIdx[] }
+
+export val trex = (data: TrexData): Trex =>
+  {
+    "data": data,
+    "algorithm": trexAlgorithm(data["timetable"], data["overlays"])
+  }
+
+// The indexes of the stations asked about. A code the feed does not have is one nothing runs to or
+// from, and a destination which is also an origin is left out.
+export val stations = (planner: Trex, origins: StopID[], destinations: StopID[], date: Date): Stations | Error =>
+  val data = planner["data"]
+  val asked = getDateNumber(date)
+  if asked != data["date"] then
+    return error(
+      "Prepared for ${data["date"]}, not ${asked}: prepare that date to plan on it"
+    )
+
+  val stops = data["gtfs"]["stopTable"]
+  val indexes = (codes: StopID[]): StopIdx[] =>
+    codes
+      .map(code => stops.indexOf(code))
+      .filter(s => s != UNKNOWN_STOP)
+      .unique()
+
+  val from = indexes(origins)
+  return {
+    "from": from,
+    "to": indexes(destinations).filter(s => !from.some(origin => origin == s))
+  }

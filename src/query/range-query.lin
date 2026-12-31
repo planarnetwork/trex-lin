@@ -1,0 +1,41 @@
+// Searches for every journey between two sets of stations leaving in a window of time: those no
+// other beats on departure, arrival and number of trips.
+
+import { length, reverse } from "std/array"
+import { map, reduce } from "std/iter"
+import { Date } from "std/datetime"
+import { StopID, Time } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { Journey } from "../journey/journey"
+import { JourneyFactory, getJourney } from "../journey/journey-factory"
+import { range } from "../trex/trex-algorithm"
+import { JourneyFilter } from "./journey-filter"
+import { Trex, stations } from "./trex"
+
+export type RangeQuery = { "kind": "range", "trex": Trex, "resultsFactory": JourneyFactory, "filters": JourneyFilter[] }
+
+export val rangeQuery = (trex: Trex, resultsFactory: JourneyFactory, filters: JourneyFilter[] = []): RangeQuery =>
+  {
+    "kind": "range",
+    "trex": trex,
+    "resultsFactory": resultsFactory,
+    "filters": filters
+  }
+
+// Plan the journeys that set off from `time` to `endTime`, the whole day unless given. A date other
+// than the one prepared is an Error.
+export val plan = (query: RangeQuery, origins: StopID[], destinations: StopID[], date: Date, time: Time = 0, endTime: Time = 86399): Journey[] | Error =>
+  val asked = query["trex"].stations(origins, destinations, date)
+  if asked is Error then
+    return asked
+
+  val journeys: Journey[] = if length(asked["from"]) == 0 || length(asked["to"]) == 0 then
+    []
+  else
+    // the algorithm finds the latest departures first
+    range(query["trex"]["algorithm"], asked["from"], asked["to"], time, endTime)
+      .reverse()
+      .map(
+        result => query["resultsFactory"].getJourney(result["connections"], result["departure"])
+      )
+
+  return query["filters"].reduce(journeys, (rs, filter) => filter["apply"](rs))

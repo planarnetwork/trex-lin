@@ -1,0 +1,37 @@
+// Searches for the journeys between a set of origins and destinations that leave at or after a time:
+// those no other beats on both arrival and number of trips.
+
+import { length } from "std/array"
+import { map, reduce } from "std/iter"
+import { Date } from "std/datetime"
+import { StopID, Time } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { Journey } from "../journey/journey"
+import { JourneyFactory, getJourney } from "../journey/journey-factory"
+import { departAfter } from "../trex/trex-algorithm"
+import { JourneyFilter } from "./journey-filter"
+import { Trex, stations } from "./trex"
+
+export type DepartAfterQuery = { "kind": "departAfter", "trex": Trex, "resultsFactory": JourneyFactory, "filters": JourneyFilter[] }
+
+export val departAfterQuery = (trex: Trex, resultsFactory: JourneyFactory, filters: JourneyFilter[] = []): DepartAfterQuery =>
+  {
+    "kind": "departAfter",
+    "trex": trex,
+    "resultsFactory": resultsFactory,
+    "filters": filters
+  }
+
+// Plan a journey between the origin and destination set of stations on the given date and time. A
+// date other than the one prepared is an Error.
+export val plan = (query: DepartAfterQuery, origins: StopID[], destinations: StopID[], date: Date, time: Time): Journey[] | Error =>
+  val asked = query["trex"].stations(origins, destinations, date)
+  if asked is Error then
+    return asked
+
+  val journeys: Journey[] = if length(asked["from"]) == 0 || length(asked["to"]) == 0 then
+    []
+  else
+    departAfter(query["trex"]["algorithm"], asked["from"], asked["to"], time).map(result => query["resultsFactory"].getJourney(result["connections"], time))
+
+  // apply each filter to the results
+  return query["filters"].reduce(journeys, (rs, filter) => filter["apply"](rs))
