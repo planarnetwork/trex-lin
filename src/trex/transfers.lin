@@ -1,0 +1,195 @@
+// The changes from one trip to another worth making, as Trip-Based routing finds them: every trip
+// that can be boarded after alighting, then only those that reach somewhere sooner than staying
+// aboard or changing later would.
+
+import { arrayAllocateFilled, length, push, sortBy } from "std/array"
+import { for, range } from "std/iter"
+import { NEVER, PICK_UP, SET_DOWN, Timetable, earliestTrip } from "./timetable"
+
+// The transfers of event `e` are `[start[e], start[e + 1])`. Transfer `i` boards trip `to[2 * i]`
+// and may first leave it at position `to[2 * i + 1]`, the one after boarding.
+export type Transfers = { "start": Int32[], "to": Int32[] }
+
+// The transfers of a range of trips: a count for each of their events, and the events boarded.
+export type Part = { "counts": Int32[], "to": Int32[] }
+
+// The earliest time at each station, and the earliest time able to board there, by the alightings
+// marked for the trip being reduced. The first `count` of `touched` are the stations marked.
+type Labels = { "present": Int32[], "ready": Int32[], "touched": Int32[], "count": Int32 }
+
+// Lower the times at `station`, and say whether either got earlier.
+val lower = (labels: Labels, station: Int32, present: Int32, ready: Int32): Boolean =>
+  val sooner = present < labels["present"][station]
+  if sooner then
+    if labels["present"][station] == NEVER then
+      labels["touched"][labels["count"]] = station
+      labels["count"] = labels["count"] + 1
+    labels["present"][station] = present
+
+  if ready >= labels["ready"][station] then
+    return sooner
+
+  labels["ready"][station] = ready
+  return true
+
+// Mark an alighting at `station` at `time`, and say whether anything got strictly earlier.
+val mark = (labels: Labels, timetable: Timetable, station: Int32, time: Int32): Boolean =>
+  val change = timetable["change"]
+  val walks = timetable["walks"]
+  var improved = labels.lower(station, time, time + change[station])
+  range(walks["walkStart"][station], walks["walkStart"][station + 1]).for(w =>
+    val to = walks["walkTo"][w]
+    val walked = time + walks["walkDuration"][w]
+    if labels.lower(to, walked, walked + change[to]) then
+      improved = true
+  )
+  return improved
+
+val clear = (labels: Labels): Null =>
+  val touched = labels["touched"]
+  range(0, labels["count"]).for(i =>
+    val station = touched[i]
+    labels["present"][station] = NEVER
+    labels["ready"][station] = NEVER
+  )
+  labels["count"] = 0
+
+// Appends to `out` the events that can be boarded after alighting at position `j` of trip `a`,
+// there or after a walk.
+val generate = (timetable: Timetable, a: Int32, j: Int32, out: Int32[]): Null =>
+  val eventStation = timetable["eventStation"]
+  val eventArrival = timetable["eventArrival"]
+  val eventDeparture = timetable["eventDeparture"]
+  val eventFlags = timetable["eventFlags"]
+  val change = timetable["change"]
+  val walks = timetable["walks"]
+  val tripEvent = timetable["tripEvent"]
+  val boardingStart = timetable["boardingStart"]
+  val boardingLine = timetable["boardingLine"]
+  val boardingPosition = timetable["boardingPosition"]
+  val line = timetable["tripLine"][a]
+  val event = tripEvent[a] + j
+  val origin = eventStation[event]
+  val arrives = eventArrival[event]
+  val previous = event - 1
+  val previousStation = eventStation[previous]
+  // a change back to the station just left could have been made there, without riding out and back
+  val uTurnReady = if (eventFlags[previous] & SET_DOWN) != 0u8 then
+    eventArrival[previous] + change[previousStation]
+  else
+    NEVER
+
+  val board = (station: Int32, ready: Int32): Null =>
+    range(boardingStart[station], boardingStart[station + 1]).for(k =>
+      val other = boardingLine[k]
+      val i = boardingPosition[k]
+      val found = earliestTrip(timetable, other, i, ready)
+      if found != null && !(other == line && found >= a && i >= j) then
+        val boarded = tripEvent[found] + i
+        val next = boarded + 1
+        val uTurn = eventStation[next] == previousStation && (eventFlags[next] & PICK_UP) != 0u8 && uTurnReady <= eventDeparture[next]
+        if !uTurn then
+          out.push(boarded)
+    )
+
+  board(origin, arrives + change[origin])
+  range(walks["walkStart"][origin], walks["walkStart"][origin + 1]).for(w =>
+    val to = walks["walkTo"][w]
+    board(to, arrives + walks["walkDuration"][w] + change[to])
+  )
+
+// Keeps a candidate only if it gets to some station sooner than the alightings and candidates later
+// on the trip, which are looked at first. The candidates from position `j` are
+// `[bounds[j - 1], bounds[j])`.
+val reduceTrip = (timetable: Timetable, a: Int32, labels: Labels, candidates: Int32[], bounds: Int32[], part: Part): Null =>
+  val eventStation = timetable["eventStation"]
+  val eventArrival = timetable["eventArrival"]
+  val eventFlags = timetable["eventFlags"]
+  val eventTrip = timetable["eventTrip"]
+  val tripEvent = timetable["tripEvent"]
+  val first = tripEvent[a]
+  val last = tripEvent[a + 1] - first - 1
+  val kept = arrayAllocateFilled(length(candidates), false)
+
+  range(0, last).for(back =>
+    val j = last - back
+    val event = first + j
+    if (eventFlags[event] & SET_DOWN) != 0u8 then
+      labels.mark(timetable, eventStation[event], eventArrival[event])
+      range(bounds[j - 1], bounds[j]).for(c =>
+        val boarded = candidates[c]
+        range(boarded + 1, tripEvent[eventTrip[boarded] + 1]).for(e =>
+          if (eventFlags[e] & SET_DOWN) != 0u8 && labels.mark(timetable, eventStation[e], eventArrival[e]) then
+            kept[c] = true
+        )
+      )
+  )
+
+  part["counts"].push(0)
+  range(1, last + 1).for(j =>
+    var count = 0
+    range(bounds[j - 1], bounds[j]).for(c =>
+      if kept[c] then
+        part["to"].push(candidates[c])
+        count = count + 1
+    )
+    part["counts"].push(count)
+  )
+  labels.clear()
+
+// The transfers of the trips `[firstTrip, endTrip)`.
+export val transfersOfTrips = (timetable: Timetable, firstTrip: Int32, endTrip: Int32): Part =>
+  val part: Part = { "counts": [], "to": [] }
+  val labels: Labels = {
+    "present": arrayAllocateFilled(timetable["stations"], NEVER),
+    "ready": arrayAllocateFilled(timetable["stations"], NEVER),
+    "touched": arrayAllocateFilled(timetable["stations"], 0),
+    "count": 0
+  }
+  val tripEvent = timetable["tripEvent"]
+  val eventFlags = timetable["eventFlags"]
+  val departure = timetable["eventDeparture"]
+
+  range(firstTrip, endTrip).for(a =>
+    val candidates: Int32[] = []
+    val bounds: Int32[] = [0]
+    val first = tripEvent[a]
+    range(1, tripEvent[a + 1] - first).for(j =>
+      if (eventFlags[first + j] & SET_DOWN) != 0u8 then
+        val found: Int32[] = []
+        generate(timetable, a, j, found)
+        found.sortBy(event => departure[event]).for(event => candidates.push(event))
+      bounds.push(length(candidates))
+    )
+    reduceTrip(timetable, a, labels, candidates, bounds, part)
+  )
+
+  return part
+
+// Joins the parts, given in trip order, into one adjacency array.
+export val joinTransfers = (timetable: Timetable, parts: Part[]): Transfers =>
+  val eventTrip = timetable["eventTrip"]
+  val tripEvent = timetable["tripEvent"]
+  val start: Int32[] = [0]
+  var total = 0
+
+  parts.for(part =>
+    part["counts"].for(count =>
+      total = total + count
+      start.push(total)
+    )
+  )
+
+  val to = arrayAllocateFilled(2 * total, 0)
+  var x = 0
+
+  parts.for(part =>
+    part["to"].for(boarded =>
+      val trip = eventTrip[boarded]
+      to[x] = trip
+      to[x + 1] = boarded + 1 - tripEvent[trip]
+      x = x + 2
+    )
+  )
+
+  return { "start": start, "to": to }

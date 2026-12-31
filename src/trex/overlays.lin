@@ -1,0 +1,53 @@
+// What a query reads besides the timetable.
+
+import { arrayAllocateFilled, length, push } from "std/array"
+import { for, map, range } from "std/iter"
+import { toUInt16 } from "std/number"
+import { Timetable } from "./timetable"
+import { Transfers } from "./transfers"
+
+export type Overlays = {
+  "levels": Int32,
+  // the cell of each station
+  "cell": Int32[],
+  // `byLevel[l]` holds the transfers of rank `l` or more
+  "byLevel": Transfers[],
+  // the cell of the station of each event
+  "eventCell": Int32[],
+  // `boundary[e * rows + l]` is the number of events from `e` to the first later one of its trip in
+  // another cell on level `l`, or to the end of the trip. There are `rows(levels)` rows to an event.
+  "boundary": UInt16[]
+}
+
+// With no levels a query still splits its segments, on level 0.
+export val rows = (levels: Int32): Int32 => if levels > 1 then levels else 1
+
+export val buildOverlays = (timetable: Timetable, byLevel: Transfers[], cell: Int32[], levels: Int32): Overlays =>
+  val eventCell = timetable["eventStation"].map(station => cell[station])
+  return {
+    "levels": levels,
+    "cell": cell,
+    "byLevel": byLevel,
+    "eventCell": eventCell,
+    "boundary": boundaries(timetable, eventCell, rows(levels))
+  }
+
+val boundaries = (timetable: Timetable, eventCell: Int32[], levels: Int32): UInt16[] =>
+  val tripEvent = timetable["tripEvent"]
+  val boundary = arrayAllocateFilled(timetable["events"] * levels, 0u16)
+
+  range(0, timetable["trips"]).for(trip =>
+    val first = tripEvent[trip]
+    val end = tripEvent[trip + 1]
+    range(0, levels).for(level =>
+      var following = end
+      range(0, end - first).for(back =>
+        val event = end - 1 - back
+        if event + 1 < end && eventCell[event] >> level != eventCell[event + 1] >> level then
+          following = event + 1
+        boundary[event * levels + level] = toUInt16(following - event)
+      )
+    )
+  )
+
+  return boundary

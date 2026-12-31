@@ -1,0 +1,66 @@
+// The reached index of a query: `positions[trip * columns + n]` is the first position of `trip`
+// scanned with at most `n` trips, or UNREACHED if none is.
+
+import { arrayAllocateFilled, length, push } from "std/array"
+import { for, range, while } from "std/iter"
+import { toUInt16 } from "std/number"
+
+// The columns a query starts with, until a journey needs more trips.
+export val COLUMNS: Int32 = 16
+
+val UNREACHED: UInt16 = 65535u16
+
+export type ReachedTable = { "trips": Int32, "columns": Int32, "positions": UInt16[] }
+
+export val reachedTable = (trips: Int32): ReachedTable =>
+  {
+    "trips": trips,
+    "columns": COLUMNS,
+    "positions": arrayAllocateFilled(trips * COLUMNS, UNREACHED)
+  }
+
+// Unreaches everything, with the columns a query starts with.
+export val clear = (table: ReachedTable): Null =>
+  table["columns"] = COLUMNS
+  val positions = table["positions"]
+  range(0, table["trips"] * COLUMNS).for(i => positions[i] = UNREACHED)
+
+// Doubles the columns, the new ones repeating the last. The array is kept for later queries.
+export val widen = (table: ReachedTable): Null =>
+  val trips = table["trips"]
+  val before = table["columns"]
+  val columns = before * 2
+  val positions = table["positions"]
+  range(length(positions), trips * columns).for(_ => positions.push(UNREACHED))
+
+  // rows move up, so the last goes first
+  range(0, trips).for(back =>
+    val trip = trips - 1 - back
+    val from = trip * before
+    val row = trip * columns
+    val last = positions[from + before - 1]
+    range(row + before, row + columns).for(i => positions[i] = last)
+    range(0, before).for(n =>
+      val column = before - 1 - n
+      positions[row + column] = positions[from + column]
+    )
+  )
+  table["columns"] = columns
+
+// Lowers the positions scanned of `trip` and the later trips of its line, which end at `lineEnd`,
+// for `round` trips and more.
+export val mark = (table: ReachedTable, trip: Int32, lineEnd: Int32, position: Int32, round: Int32): Null =>
+  val positions = table["positions"]
+  val columns = table["columns"]
+  val value = toUInt16(position)
+
+  range(trip, lineEnd).while(later =>
+    val row = later * columns
+    if positions[row + round] <= value then
+      return false
+
+    range(row + round, row + columns).for(i =>
+      positions[i] = if positions[i] < value then positions[i] else value
+    )
+    return true
+  )

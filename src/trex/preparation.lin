@@ -1,0 +1,238 @@
+// Everything queries need for one date, and saving it.
+//
+// A preparation is `frozen`: threads share it rather than copy it, and writing to it fails. That
+// freezes the feed it was made from too, and it is never freed.
+
+import { arrayAllocateFilled, length, push, slice } from "std/array"
+import { ThreadPool, frozen, threadPool } from "std/async"
+import { Date } from "std/datetime"
+import { for, map, range, reduce, while } from "std/iter"
+import { toInt32, toUInt8 } from "std/number"
+import { error } from "std/object"
+import { DateNumber } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { getDateNumber } from "../../lin_modules/gtfs-lin/src/date-util"
+import { GtfsData } from "../gtfs/gtfs-loader"
+import { Overlays, buildOverlays } from "./overlays"
+import { partition } from "./partition"
+import { findTransfers, rankTransfers } from "./pool"
+import { keep } from "./ranks"
+import { Timetable, buildTimetable, longestTrip } from "./timetable"
+import { Transfers } from "./transfers"
+
+export type PrepareOptions = {
+  // how many times the network is split in two, 5 unless given. 0 leaves out T-REX: plain
+  // Trip-Based routing
+  "levels": Int32 | Null,
+  // the share of each end of a split that stays on its side, in per cent
+  "imbalance": Int32 | Null,
+  // also plan with the trips of the day before still running after midnight, true unless given
+  "previousDay": Boolean | Null,
+  // the number of threads to prepare on, 1 unless given
+  "threads": Int32 | Null
+}
+
+export type TrexData = {
+  "gtfs": GtfsData,
+  "date": DateNumber,
+  "previousDay": Boolean,
+  "timetable": Timetable,
+  "overlays": Overlays,
+  // the rank of each transfer, which saving keeps
+  "rank": UInt8[]
+}
+
+// Prepares the queries of one date: the trips that run, the transfers between them, the partition of
+// the stations and the rank of each transfer.
+export val prepare = (gtfs: GtfsData, date: Date, options: PrepareOptions = {}): TrexData | Error =>
+  val levels = options["levels"] ?? 5
+  val threads = options["threads"] ?? 1
+  val previousDay = options["previousDay"] ?? true
+
+  if levels < 0 || levels > 16 then
+    return error("levels is a whole number from 0 to 16, not ${levels}")
+
+  val day = getDateNumber(date)
+  val built = timetableOf(gtfs, day, previousDay)
+  if built is Error then
+    return built
+
+  val timetable = frozen(built)
+  val cell = frozen(partition(timetable, gtfs["positions"], levels, options["imbalance"] ?? 25))
+  val pool = if threads > 1 then threadPool(threads) else null
+  val found = findTransfers(timetable, pool)
+  if found is Error then
+    return found
+
+  val transfers = frozen(found)
+  val ranked = rankTransfers(timetable, transfers, cell, levels, pool, threads)
+  if ranked is Error then
+    return ranked
+
+  val data: TrexData = {
+    "gtfs": gtfs,
+    "date": day,
+    "previousDay": previousDay,
+    "timetable": timetable,
+    "overlays": buildOverlays(timetable, ranked["byLevel"], cell, levels),
+    "rank": ranked["rank"]
+  }
+  return frozen(data)
+
+// The timetable, refused where a trip has more calls than the queries can index.
+val timetableOf = (gtfs: GtfsData, date: DateNumber, previousDay: Boolean): Timetable | Error =>
+  val timetable = buildTimetable(gtfs, date, previousDay)
+  if timetable is Error then
+    return timetable
+
+  return if longestTrip(timetable) >= 65535 then
+    error("A trip has too many calls: ${longestTrip(timetable)}")
+  else
+    timetable
+
+// The first bytes of a saved preparation, and the version of what follows them.
+val MAGIC: Int32 = 1481986644
+val FORMAT: Int32 = 1
+val HEADER_WORDS: Int32 = 10
+
+val writeInt = (bytes: UInt8[], offset: Int32, value: Int32): Null =>
+  bytes[offset] = toUInt8(value & 255)
+  bytes[offset + 1] = toUInt8((value >> 8) & 255)
+  bytes[offset + 2] = toUInt8((value >> 16) & 255)
+  bytes[offset + 3] = toUInt8((value >> 24) & 255)
+
+val readInt = (bytes: UInt8[], offset: Int32): Int32 =>
+  val low: Int32 = bytes[offset]
+  val second: Int32 = bytes[offset + 1]
+  val third: Int32 = bytes[offset + 2]
+  val high: Int32 = bytes[offset + 3]
+  return low | (second << 8) | (third << 16) | (high << 24)
+
+// The bits a position takes beside its trip in the one word a transfer is saved in.
+val positionBits = (timetable: Timetable): Int32 =>
+  var longest = longestTrip(timetable)
+  var bits = 0
+  while(() =>
+    if longest == 0 then
+      return false
+
+    longest = longest >> 1
+    bits = bits + 1
+    return true
+  )
+  return bits
+
+// The slow part of a preparation as bytes: the cells, the transfers and their ranks. The feed is not
+// in it.
+export val savePreparation = (data: TrexData): UInt8[] | Error =>
+  val timetable = data["timetable"]
+  val overlays = data["overlays"]
+  val transfers = overlays["byLevel"][0]
+  val rank = data["rank"]
+  val shift = positionBits(timetable)
+  if timetable["trips"] > 1 << (31 - shift) then
+    return error("Too many trips to save a transfer in 32 bits: ${timetable["trips"]}")
+
+  val to = transfers["to"]
+  val packed = range(0, length(rank)).map(x => (to[2 * x] << shift) | to[2 * x + 1])
+  val header: Int32[] = [
+    MAGIC,
+    FORMAT,
+    data["date"],
+    if data["previousDay"] then 1 else 0,
+    overlays["levels"],
+    timetable["events"],
+    timetable["stations"],
+    length(rank),
+    checksum(timetable),
+    shift
+  ]
+  val sections = [header, overlays["cell"], transfers["start"], packed]
+  val words = sections.reduce(0, (sum: Int32, section) => sum + length(section))
+  val bytes = arrayAllocateFilled(words * 4 + length(rank), 0u8)
+  var offset = 0
+
+  sections.for(section =>
+    section.for(value =>
+      writeInt(bytes, offset, value)
+      offset = offset + 4
+    )
+  )
+  rank.for((value, x) => bytes[offset + x] = value)
+
+  return bytes
+
+// A saved preparation, put back together with the feed it was made from. The timetable is built from
+// the feed again, which is quick beside finding the transfers.
+export val loadPreparation = (gtfs: GtfsData, bytes: UInt8[]): TrexData | Error =>
+  if length(bytes) < HEADER_WORDS * 4 || readInt(bytes, 0) != MAGIC then
+    return error("This is not a saved preparation")
+
+  val format = readInt(bytes, 4)
+  if format != FORMAT then
+    return error("This preparation was saved in format ${format}, not ${FORMAT}")
+
+  val date = readInt(bytes, 8)
+  val previousDay = readInt(bytes, 12) == 1
+  val levels = readInt(bytes, 16)
+  val events = readInt(bytes, 20)
+  val stations = readInt(bytes, 24)
+  val count = readInt(bytes, 28)
+  val built = timetableOf(gtfs, date, previousDay)
+  if built is Error then
+    return built
+
+  if built["events"] != events || built["stations"] != stations || checksum(built) != readInt(bytes, 32) then
+    return error("This preparation was made from a different feed")
+
+  if length(bytes) != (HEADER_WORDS + stations + events + 1 + count) * 4 + count then
+    return error("This preparation is incomplete")
+
+  var offset = HEADER_WORDS * 4
+  val read = (words: Int32): Int32[] =>
+    val from = offset
+    offset = offset + words * 4
+    return range(0, words).map(i => readInt(bytes, from + i * 4))
+
+  val cell = read(stations)
+  val start = read(events + 1)
+  val shift = readInt(bytes, 36)
+  val packed = read(count)
+  val to = arrayAllocateFilled(2 * count, 0)
+  packed.for((word, x) =>
+    to[2 * x] = word >> shift
+    to[2 * x + 1] = word & (1 << shift) - 1
+  )
+  val rank = range(0, count).map(x => bytes[offset + x])
+  val transfers: Transfers = { "start": start, "to": to }
+  val byLevel: Transfers[] = [transfers]
+  var ids = range(0, if levels > 0 then count else 0).map(x => x)
+
+  range(1, levels + 1).for(level =>
+    val [kept, keptIds] = keep(byLevel[level - 1], ids, rank, toUInt8(level))
+    byLevel.push(kept)
+    ids = keptIds
+  )
+
+  val timetable = frozen(built)
+  val data: TrexData = {
+    "gtfs": gtfs,
+    "date": date,
+    "previousDay": previousDay,
+    "timetable": timetable,
+    "overlays": buildOverlays(timetable, byLevel, cell, levels),
+    "rank": rank
+  }
+  return frozen(data)
+
+// Of the parts of a timetable a preparation depends on.
+val checksum = (timetable: Timetable): Int32 =>
+  val columns = [
+    timetable["eventStation"],
+    timetable["eventArrival"],
+    timetable["eventDeparture"],
+    timetable["walks"]["walkDuration"]
+  ]
+  val hash = columns.reduce(0i64, (before: Int64, column) =>
+    column.reduce(before, (h: Int64, value) => (h * 31 + value) % 2147483647)
+  )
+  return toInt32(hash)

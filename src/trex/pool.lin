@@ -1,0 +1,68 @@
+// Runs the two slow steps of preparation, on this thread or on a pool of them which shares the
+// timetable and transfers, each of which has to be `frozen` for that.
+
+import { arrayAllocateFilled, length, push, slice } from "std/array"
+import { ThreadPool, await, frozen, poolAsync } from "std/async"
+import { for, map, range, tryMap, findMap } from "std/iter"
+import { toUInt8 } from "std/number"
+import { borderEvents, keep, searchCells } from "./ranks"
+import { Timetable } from "./timetable"
+import { Transfers, joinTransfers, transfersOfTrips } from "./transfers"
+
+val TRIPS_PER_CHUNK: Int32 = 256
+val CHUNKS_PER_THREAD: Int32 = 16
+
+export val findTransfers = (timetable: Timetable, pool: ThreadPool | Null): Transfers | Error =>
+  val trips = timetable["trips"]
+  if pool == null then
+    return joinTransfers(timetable, [transfersOfTrips(timetable, 0, trips)])
+
+  val pending = range(0, (trips + TRIPS_PER_CHUNK - 1) / TRIPS_PER_CHUNK).map(chunk =>
+    val first = chunk * TRIPS_PER_CHUNK
+    val end = if first + TRIPS_PER_CHUNK < trips then first + TRIPS_PER_CHUNK else trips
+    return pool.poolAsync(() => transfersOfTrips(timetable, first, end))
+  )
+  val parts = pending.tryMap(promise => await(promise))
+
+  return if parts is Error then parts else joinTransfers(timetable, parts)
+
+// The rank of each transfer, and the transfers of rank `l` or more for each level `l`.
+export type Ranked = { "rank": UInt8[], "byLevel": Transfers[] }
+
+export val rankTransfers = (timetable: Timetable, transfers: Transfers, cell: Int32[], levels: Int32, pool: ThreadPool | Null, threads: Int32): Ranked | Error =>
+  val count = length(transfers["to"]) / 2
+  val rank = arrayAllocateFilled(count, 0u8)
+  val byLevel: Transfers[] = [transfers]
+  var ids = range(0, if levels > 0 then count else 0).map(x => x)
+
+  val failed = range(0, levels).findMap(level =>
+    val followed = byLevel[level]
+    val entries = borderEvents(timetable, cell, level)
+    var found: Int32[][] = []
+
+    if pool == null then
+      found = [searchCells(timetable, followed, cell, level, entries)]
+    else
+      val total = length(entries)
+      val chunks = threads * CHUNKS_PER_THREAD
+      val pending = range(0, chunks).map(chunk =>
+        val part = entries.slice(total * chunk / chunks, total * (chunk + 1) / chunks)
+        return pool.poolAsync(() => searchCells(timetable, followed, cell, level, part))
+      )
+      val parts = pending.tryMap(promise => await(promise))
+      if parts is Error then
+        return parts
+
+      found = parts
+
+    val raised = toUInt8(level + 1)
+    val numbered = ids
+    found.for(part => part.for(x => rank[numbered[x]] = raised))
+
+    val [kept, keptIds] = keep(followed, numbered, rank, raised)
+    ids = keptIds
+    byLevel.push(if pool == null then kept else frozen(kept))
+    return null
+  )
+
+  return failed ?? { "rank": rank, "byLevel": byLevel }

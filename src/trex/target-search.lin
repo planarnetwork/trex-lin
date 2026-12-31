@@ -1,0 +1,153 @@
+// The destinations of a query, and the best arrival at one of them found by scanning segments.
+
+import { arrayAllocateFilled, length, push } from "std/array"
+import { for, map, range, while } from "std/iter"
+import { StopIdx } from "../gtfs/stop-table"
+import { SET_DOWN, Timetable } from "./timetable"
+
+export type TargetSearch = {
+  // For each station, -1 for a destination, 1 + the shortest walk from it to one, else 0. The entry
+  // after the last station is always 0.
+  "toTarget": Int32[],
+  // The station each event sets down at, or the number of stations if it does not
+  "setsDownAt": Int32[],
+  // The lines that set down at each station, each with one past the last position at which they do
+  "alightingStart": Int32[],
+  "alightingLine": Int32[],
+  "alightingLimit": Int32[],
+  // For each line, one past the last position from which a destination can be reached, else 0
+  "lineLimit": Int32[],
+  // The stations marked, to clear them again
+  "marked": Int32[]
+}
+
+val forEachAlighting = (timetable: Timetable, visit: (Int32, Int32, Int32) => Null): Null =>
+  val lineTrip = timetable["lineTrip"]
+  val tripEvent = timetable["tripEvent"]
+  val station = timetable["eventStation"]
+  val flags = timetable["eventFlags"]
+
+  range(0, timetable["lines"]).for(line =>
+    val first = tripEvent[lineTrip[line]]
+    range(first, tripEvent[lineTrip[line] + 1]).for(e =>
+      if (flags[e] & SET_DOWN) != 0u8 then
+        visit(station[e], line, e - first)
+    )
+  )
+
+export val targetSearch = (timetable: Timetable): TargetSearch =>
+  val stations = timetable["stations"]
+  val station = timetable["eventStation"]
+  val alightingStart = arrayAllocateFilled(stations + 1, 0)
+  forEachAlighting(timetable, (s, _, _) =>
+    alightingStart[s + 1] = alightingStart[s + 1] + 1
+    return null
+  )
+  range(0, stations).for(s => alightingStart[s + 1] = alightingStart[s + 1] + alightingStart[s])
+
+  val alightingLine = arrayAllocateFilled(alightingStart[stations], 0)
+  val alightingLimit = arrayAllocateFilled(alightingStart[stations], 0)
+  val next = range(0, stations).map(s => alightingStart[s])
+  forEachAlighting(timetable, (s, line, position) =>
+    val k = next[s]
+    next[s] = k + 1
+    alightingLine[k] = line
+    alightingLimit[k] = position + 1
+    return null
+  )
+  val setsDownAt = timetable["eventFlags"].map((flags, e) =>
+    if (flags & SET_DOWN) != 0u8 then station[e] else stations
+  )
+
+  return {
+    "toTarget": arrayAllocateFilled(stations + 1, 0),
+    "setsDownAt": setsDownAt,
+    "alightingStart": alightingStart,
+    "alightingLine": alightingLine,
+    "alightingLimit": alightingLimit,
+    "lineLimit": arrayAllocateFilled(timetable["lines"], 0),
+    "marked": []
+  }
+
+val markStation = (search: TargetSearch, station: StopIdx, value: Int32): Null =>
+  val toTarget = search["toTarget"]
+  val lineLimit = search["lineLimit"]
+  if toTarget[station] == 0 then
+    search["marked"].push(station)
+
+  toTarget[station] = value
+
+  range(search["alightingStart"][station], search["alightingStart"][station + 1]).for(k =>
+    val line = search["alightingLine"][k]
+    if search["alightingLimit"][k] > lineLimit[line] then
+      lineLimit[line] = search["alightingLimit"][k]
+  )
+
+// Marks the stations from which a destination is reached, until the next call.
+export val aimAt = (search: TargetSearch, timetable: Timetable, destinations: StopIdx[]): Null =>
+  val walks = timetable["walks"]
+  val toTarget = search["toTarget"]
+  val lineLimit = search["lineLimit"]
+
+  search["marked"].for(station => toTarget[station] = 0)
+  search["marked"] = []
+  range(0, length(lineLimit)).for(line => lineLimit[line] = 0)
+
+  destinations.for(destination => search.markStation(destination, -1))
+
+  destinations.for(destination =>
+    range(walks["intoStart"][destination], walks["intoStart"][destination + 1]).for(k =>
+      val walk = walks["intoWalk"][k]
+      val station = walks["walkFrom"][walk]
+      val known = toTarget[station]
+      if known == 0 || known > 0 && walks["walkDuration"][walk] < walks["walkDuration"][known - 1] then
+        search.markStation(station, walk + 1)
+    )
+  )
+
+// The walk that ends a journey alighting at `station`, or null where it is a destination itself.
+export val lastWalk = (search: TargetSearch, station: StopIdx): Int32 | Null =>
+  val walk = search["toTarget"][station]
+  return if walk > 0 then walk - 1 else null
+
+// The arrival at a destination on alighting at `event`, which has to lead to one.
+export val arrivalVia = (search: TargetSearch, timetable: Timetable, event: Int32): Int32 =>
+  val walk = search["toTarget"][search["setsDownAt"][event]]
+  val arrival = timetable["eventArrival"][event]
+  return if walk > 0 then
+    arrival + timetable["walks"]["walkDuration"][walk - 1]
+  else
+    arrival
+
+// The set down of the events `[first, end)` of one trip that ends a journey before `best`, or -1.
+export val scan = (search: TargetSearch, timetable: Timetable, first: Int32, end: Int32, best: Int32): Int32 =>
+  val trip = timetable["eventTrip"][first]
+  val limit = search["lineLimit"][timetable["tripLine"][trip]]
+  if limit == 0 then
+    return -1
+
+  val reaches = timetable["tripEvent"][trip] + limit
+  val last = if reaches < end then reaches else end
+  val arrival = timetable["eventArrival"]
+  val durations = timetable["walks"]["walkDuration"]
+  val toTarget = search["toTarget"]
+  val setsDownAt = search["setsDownAt"]
+  var earliest = best
+  var left = -1
+  var e = first
+
+  while(() =>
+    if e >= last || arrival[e] >= earliest then
+      return false
+
+    val walk = toTarget[setsDownAt[e]]
+    if walk != 0 then
+      val there = if walk > 0 then arrival[e] + durations[walk - 1] else arrival[e]
+      if there < earliest then
+        earliest = there
+        left = e
+    e = e + 1
+    return true
+  )
+
+  return left

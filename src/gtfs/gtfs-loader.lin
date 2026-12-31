@@ -1,0 +1,107 @@
+// The GTFS feed in the terms the planner works in. Reading the feed is gtfs-lin's job.
+
+import { arrayAllocateFilled, length, push } from "std/array"
+import { for, map, range } from "std/iter"
+import { entries, values } from "std/object"
+import { StopID, StopIndex, StopTime, Time, Transfer, Trip } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { GTFSFeed, loadGTFS } from "../../lin_modules/gtfs-lin/src/gtfs-loader"
+import { normalise } from "../../lin_modules/gtfs-lin/src/normalise"
+import { StopIdx, StopTable, UNKNOWN_STOP, indexOf, intern, size, stopTable } from "./stop-table"
+
+export type Position = { "latitude": Float64, "longitude": Float64 }
+
+export type GtfsData = {
+  // the trips a passenger can use, including the through trip of each coupling
+  "trips": Trip[],
+  // the calls of each trip that can be boarded or alighted at
+  "calls": StopTime[][],
+  // the station of each of those calls
+  "callStations": StopIdx[][],
+  // the footpaths between stations
+  "transfers": Transfer[],
+  // interchange time at each station, by index
+  "interchange": Time[],
+  // where each station is, by index
+  "positions": Position[],
+  // the stations, numbered
+  "stopTable": StopTable,
+  // the feed's stops, as it gave them, which may identify individual platforms
+  "stops": StopIndex,
+  // feed stop id to the station it belongs to, which is what journeys are planned between
+  "stations": { StopID: StopID }
+}
+
+val toData = (feed: GTFSFeed | Error): GtfsData | Error => if feed is Error then feed else toGtfsData(feed)
+
+// Returns the stations, trips, footpaths and interchange times of the GTFS zip at a path.
+export val loadGtfs = (path: String): GtfsData | Error => toData(loadGTFS(path))
+
+// Returns the stations, trips, footpaths and interchange times of a GTFS zip held in memory.
+export val loadGtfs = (bytes: UInt8[]): GtfsData | Error => toData(loadGTFS(bytes))
+
+// Returns the stations, trips, footpaths and interchange times of a stream of a GTFS zip's bytes.
+export val loadGtfs = (stream: Stream<UInt8[]>): GtfsData | Error => toData(loadGTFS(stream))
+
+// Puts a feed into the terms the planner works in.
+//
+// `normalise` resolves stops to the station they belong to, defines footpaths and interchange times
+// at those stations, picks out the calls a passenger can actually use, and adds a trip for each
+// coupling so that staying on a vehicle that carries on as another service is one trip rather than
+// a change. What is left here is numbering the stations.
+export val toGtfsData = (feed: GTFSFeed): GtfsData | Error =>
+  val timetable = normalise(feed)
+  if timetable is Error then
+    return timetable
+
+  val stations = timetable["stations"]
+  val stops = stopTable()
+  val callStations = timetable["calls"].map(calls => calls.map(call => stops.intern(stations[call["stop"]] ?? call["stop"])))
+
+  timetable["transfers"].for(transfer =>
+    stops.intern(transfer["origin"])
+    stops.intern(transfer["destination"])
+  )
+
+  return {
+    "trips": timetable["trips"],
+    "calls": timetable["calls"],
+    "callStations": callStations,
+    "transfers": timetable["transfers"],
+    "interchange": indexInterchange(timetable["interchange"], stops),
+    "positions": stationPositions(feed["stops"], stations, stops),
+    "stopTable": stops,
+    "stops": feed["stops"],
+    "stations": stations
+  }
+
+// The interchange time at each station, by index. A station the feed gave no time for is one a
+// change takes no time at.
+val indexInterchange = (interchange: { StopID: Time }, stops: StopTable): Time[] =>
+  val times = arrayAllocateFilled(stops.size(), 0)
+
+  interchange
+    .entries()
+    .for(([station, time]) =>
+      val index = stops.indexOf(station)
+      if index != UNKNOWN_STOP then
+        times[index] = time
+    )
+
+  return times
+
+// Where each station is, which the network is partitioned by: the stop the others belong to, or
+// any of its stops where the feed has no such row.
+val stationPositions = (feedStops: StopIndex, stations: { StopID: StopID }, stops: StopTable): Position[] =>
+  val positions: Position[] = range(0, stops.size()).map(_ => { "latitude": 0.0, "longitude": 0.0 })
+  val hasParent = arrayAllocateFilled(stops.size(), false)
+
+  feedStops
+    .values()
+    .for(stop =>
+      val station = stops.indexOf(stations[stop["id"]] ?? stop["id"])
+      if station != UNKNOWN_STOP && !hasParent[station] then
+        positions[station] = { "latitude": stop["latitude"], "longitude": stop["longitude"] }
+        hasParent[station] = stop["parentStation"] == null
+    )
+
+  return positions

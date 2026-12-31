@@ -1,0 +1,19 @@
+// Trip segments in the order enqueued: segment `s` is the events `[from[s], to[s])` of a trip
+// boarded at event `boarding[s]`, by a transfer from segment `parent[s]`, which is -1 for a trip
+// boarded from an origin.
+//
+// A query queues the segments it finds in one such queue, then splits them at cell boundaries into
+// a second, so that each piece has one level and follows the transfers of that level. The level is
+// the lowest at which the cell of the piece is also that of an origin or a destination.
+
+import { arrayAllocateFilled } from "std/array"
+
+export type Segments = { "from": Int32[], "to": Int32[], "boarding": Int32[], "parent": Int32[] }
+
+export val segments = (capacity: Int32): Segments =>
+  {
+    "from": arrayAllocateFilled(capacity, 0),
+    "to": arrayAllocateFilled(capacity, 0),
+    "boarding": arrayAllocateFilled(capacity, 0),
+    "parent": arrayAllocateFilled(capacity, 0)
+  }

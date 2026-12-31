@@ -1,0 +1,275 @@
+// Splits the stations in two `levels` times over, cutting as few trips as it can. A station's cell
+// is the number whose bits say which side of each split it fell, the first split highest, so
+// `cell >> l` is its cell on level `l`. Stations joined by walks stay together.
+
+import { arrayAllocateFilled, length, push, slice, sortBy } from "std/array"
+import { for, map, range, reduce, while } from "std/iter"
+import { PI, cos, floor } from "std/math"
+import { toFloat64, toInt32 } from "std/number"
+import { entries } from "std/object"
+import { Position } from "../gtfs/gtfs-loader"
+import { FlowNetwork, connect, flowNetwork, maximumFlow, notSinkSide, sourceSide } from "./flow"
+import { NEVER, Timetable } from "./timetable"
+
+// The stations joined by walks as one vertex each. The neighbours of `v` are
+// `neighbour[first[v]]` to `neighbour[first[v + 1]]`, with the trips between them.
+type Layout = { "weight": Int32[], "x": Int32[], "y": Int32[], "first": Int32[], "neighbour": Int32[], "trips": Int32[], "vertexOf": Int32[] }
+
+export val partition = (timetable: Timetable, positions: Position[], levels: Int32, imbalance: Int32): Int32[] =>
+  val layout = buildLayout(timetable, positions)
+  val vertices = length(layout["weight"])
+  val vertexCell = arrayAllocateFilled(vertices, 0)
+  val local = arrayAllocateFilled(vertices, -1)
+  var sets: Int32[][] = [range(0, vertices).map(v => v)]
+
+  range(0, levels).for(_ =>
+    val next: Int32[][] = []
+    sets.for(set =>
+      val [a, b] = bisect(layout, set, imbalance, local)
+      a.for(v => vertexCell[v] = vertexCell[v] * 2)
+      b.for(v => vertexCell[v] = vertexCell[v] * 2 + 1)
+      next.push(a)
+      next.push(b)
+    )
+    sets = next
+  )
+
+  return layout["vertexOf"].map(v => vertexCell[v])
+
+// The root of a station's component, halving the path to it on the way.
+val rootOf = (parent: Int32[], station: Int32): Int32 =>
+  var s = station
+  while(() =>
+    if parent[s] == s then
+      return false
+
+    parent[s] = parent[parent[s]]
+    s = parent[s]
+    return true
+  )
+  return s
+
+// Round half up, as the original does.
+val round = (value: Float64): Float64 => floor(value + 0.5)
+
+val floorDivide = (a: Int64, b: Int64): Int64 => if a >= 0 then a / b else 0 - (b - 1 - a) / b
+
+val buildLayout = (timetable: Timetable, positions: Position[]): Layout =>
+  val stations = length(positions)
+  val parent = range(0, stations).map(s => s)
+  // a degree of longitude is shorter than one of latitude by the cosine of the latitude
+  val meanLatitude = positions.reduce(0.0, (sum: Float64, p) => sum + p["latitude"]) / toFloat64(if stations > 1 then stations else 1)
+  val narrowing = cos(meanLatitude * PI / 180.0)
+  val walks = timetable["walks"]
+
+  walks["walkTo"].for((to, w) =>
+    val a = rootOf(parent, walks["walkFrom"][w])
+    val b = rootOf(parent, to)
+    parent[if a > b then a else b] = if a > b then b else a
+  )
+
+  val vertexOf = arrayAllocateFilled(stations, 0)
+  val weight: Int32[] = []
+  val sumX: Int64[] = []
+  val sumY: Int64[] = []
+
+  positions.for((position, s) =>
+    val root = rootOf(parent, s)
+    if root == s then
+      vertexOf[s] = length(weight)
+      weight.push(0)
+      sumX.push(0i64)
+      sumY.push(0i64)
+    val v = vertexOf[root]
+    vertexOf[s] = v
+    weight[v] = weight[v] + 1
+    sumX[v] = sumX[v] + toInt32(round(position["longitude"] * 1000000.0 * narrowing))
+    sumY[v] = sumY[v] + toInt32(round(position["latitude"] * 1000000.0))
+  )
+
+  val vertices = length(weight)
+  val edges: { Int32: Int32 }[] = range(0, vertices).map(_ =>
+    val none: { Int32: Int32 } = {}
+    return none
+  )
+  val lineTrip = timetable["lineTrip"]
+  val tripEvent = timetable["tripEvent"]
+  val eventStation = timetable["eventStation"]
+
+  range(0, timetable["lines"]).for(line =>
+    val trip = lineTrip[line]
+    val trips = lineTrip[line + 1] - trip
+    range(tripEvent[trip], tripEvent[trip + 1] - 1).for(e =>
+      val u = vertexOf[eventStation[e]]
+      val v = vertexOf[eventStation[e + 1]]
+      if u != v then
+        edges[u][v] = (edges[u][v] ?? 0) + trips
+        edges[v][u] = (edges[v][u] ?? 0) + trips
+    )
+  )
+
+  val first: Int32[] = [0]
+  val neighbour: Int32[] = []
+  val trips: Int32[] = []
+
+  edges.for(out =>
+    out
+      .entries()
+      .for(([to, count]) =>
+        neighbour.push(to)
+        trips.push(count)
+      )
+    first.push(length(neighbour))
+  )
+
+  return {
+    "weight": weight,
+    "x": range(0, vertices).map(v => toInt32(floorDivide(sumX[v], weight[v]))),
+    "y": range(0, vertices).map(v => toInt32(floorDivide(sumY[v], weight[v]))),
+    "first": first,
+    "neighbour": neighbour,
+    "trips": trips,
+    "vertexOf": vertexOf
+  }
+
+type Attempt = { "cut": Int64, "smaller": Int64, "side": Boolean[] }
+
+// The set ordered by (value, vertex number).
+val orderBy = (set: Int32[], value: (Int32) => Int32): Int32[] => set.sortBy(v => [value(v), v])
+
+val weightOf = (layout: Layout, set: Int32[]): Int32 =>
+  val weight = layout["weight"]
+  return set.reduce(0, (sum: Int32, v) => sum + weight[v])
+
+// The vertices taken from the front of `order` while the weight taken is below `limit` hundredths.
+val taken = (layout: Layout, order: Int32[], limit: Int64): Int32[] =>
+  val result: Int32[] = []
+  var weight: Int64 = 0
+  order.while(v =>
+    if weight * 100 >= limit then
+      return false
+
+    result.push(v)
+    weight = weight + layout["weight"][v]
+    return true
+  )
+  return result
+
+// The network of the edges within a set, between positions in it, each once.
+val subgraph = (layout: Layout, placed: Int32[], local: Int32[], terminal: UInt8[]): FlowNetwork =>
+  val count = length(placed)
+  val source = count
+  val sink = count + 1
+  val net = flowNetwork(count + 2)
+  val first = layout["first"]
+
+  placed.for((v, i) =>
+    range(first[v], first[v + 1]).for(e =>
+      val j = local[layout["neighbour"][e]]
+      if j > i then
+        net.connect(i, j, layout["trips"][e], layout["trips"][e])
+    )
+  )
+  terminal.for((end, i) =>
+    if end == 1u8 then
+      net.connect(source, i, NEVER, 0)
+    else if end == 2u8 then
+      net.connect(i, sink, NEVER, 0)
+  )
+
+  return net
+
+// Splits a set of vertices in two by the cheapest of the minimum cuts between its ends in four
+// directions. `local` is scratch, -1 for every vertex.
+val bisect = (layout: Layout, set: Int32[], imbalance: Int32, local: Int32[]): [Int32[], Int32[]] =>
+  val a: Int32[] = []
+  val b: Int32[] = []
+  if length(set) == 0 then
+    return [a, b]
+
+  val x = layout["x"]
+  val y = layout["y"]
+  val weight = layout["weight"]
+  val total: Int64 = weightOf(layout, set)
+  val directions: ((Int32) => Int32)[] = [
+    (v: Int32): Int32 => x[v],
+    (v: Int32): Int32 => y[v],
+    (v: Int32): Int32 => x[v] + y[v],
+    (v: Int32): Int32 => x[v] - y[v]
+  ]
+  // Neighbouring vertices are numbered close together, which the flow's memory accesses benefit from.
+  val placed = orderBy(set, v => curve(x[v], y[v]))
+  placed.for((v, i) => local[v] = i)
+  var best: Attempt | Null = null
+
+  directions.for(direction =>
+    val order = orderBy(set, direction)
+    val terminal = arrayAllocateFilled(length(set), 0u8)
+    val limit = total * imbalance
+    taken(layout, order, limit).for(v => terminal[local[v]] = 1u8)
+    var overlap = false
+    val last = length(order) - 1
+    taken(layout, range(0, length(order)).map(i => order[last - i]), limit).for(v =>
+      val i = local[v]
+      if terminal[i] == 1u8 then
+        overlap = true
+      terminal[i] = 2u8
+    )
+
+    if !overlap then
+      val net = subgraph(layout, placed, local, terminal)
+      val source = length(set)
+      val cut: Int64 = maximumFlow(net, source, source + 1)
+      [
+        sourceSide(net, source),
+        notSinkSide(net, source + 1)
+      ].for(side =>
+        var onA: Int64 = 0
+        placed.for((v, i) =>
+          if side[i] then
+            onA = onA + weight[v]
+        )
+        val smaller = if onA < total - onA then onA else total - onA
+        val current = best
+        if smaller != 0 && (current == null || cut * current["smaller"] < current["cut"] * smaller) then
+          best = {
+            "cut": cut,
+            "smaller": smaller,
+            "side": side
+          }
+      )
+  )
+
+  val found = best
+  if found != null then
+    set.for(v =>
+      if found["side"][local[v]] then
+        a.push(v)
+      else
+        b.push(v)
+    )
+  else if length(set) == 1 then
+    a.push(set[0])
+  else
+    var before: Int64 = 0
+    orderBy(set, v => x[v]).for(v =>
+      if before < total / 2 then
+        a.push(v)
+      else
+        b.push(v)
+      before = before + weight[v]
+    )
+
+  set.for(v => local[v] = -1)
+  return [a, b]
+
+// A position along a Z-order curve over 1024 by 1024 cells of a degree grid, coordinates in millionths.
+val curve = (x: Int32, y: Int32): Int32 =>
+  val spread = (value: Int32): Int32 =>
+    var bits: Int32 = toInt32(floorDivide(value, 20000) + 512) & 1023
+    bits = (bits | (bits << 8)) & 0x00ff00ff
+    bits = (bits | (bits << 4)) & 0x0f0f0f0f
+    bits = (bits | (bits << 2)) & 0x33333333
+    return (bits | (bits << 1)) & 0x55555555
+
+  return spread(x) + 2 * spread(y)

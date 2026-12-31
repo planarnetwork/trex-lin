@@ -1,0 +1,176 @@
+// The rank of each transfer: the lowest level at which it is not needed to cross its cell.
+//
+// A search follows the transfers of a level from where a trip enters a cell, within that cell. A
+// transfer on the way to a call outside it is needed to cross the cell, and its rank is raised
+// above the level. The transfers of a level are a list of their own, the one queries follow.
+
+import { arrayAllocateFilled, length, pop, push } from "std/array"
+import { for, map, range, while } from "std/iter"
+import { Timetable } from "./timetable"
+import { Transfers } from "./transfers"
+
+// The queue of a search. Segment `s` is events `[from[s], to[s])`, reached from segment `parent[s]`
+// by transfer `transfer[s]`, both -1 for the first. `reached[t]` is the first event of trip `t`
+// already queued, or the event after its last.
+type Search = { "from": Int32[], "to": Int32[], "parent": Int32[], "transfer": Int32[], "marked": Boolean[], "reached": Int32[], "touched": Int32[] }
+
+val createSearch = (timetable: Timetable): Search =>
+  val tripEvent = timetable["tripEvent"]
+  return {
+    "from": [],
+    "to": [],
+    "parent": [],
+    "transfer": [],
+    "marked": [],
+    "reached": range(0, timetable["trips"]).map(trip => tripEvent[trip + 1]),
+    "touched": []
+  }
+
+// Queue the events of the trip of `event` from there on, unless already covered, and cover them on
+// the later trips of its line.
+val enqueue = (search: Search, timetable: Timetable, event: Int32, parent: Int32, transfer: Int32): Null =>
+  val trip = timetable["eventTrip"][event]
+  val reached = search["reached"]
+  if event >= reached[trip] then
+    return null
+
+  search["from"].push(event)
+  search["to"].push(reached[trip])
+  search["parent"].push(parent)
+  search["transfer"].push(transfer)
+  search["marked"].push(false)
+
+  val tripEvent = timetable["tripEvent"]
+  val position = event - tripEvent[trip]
+  val lineEnd = timetable["lineTrip"][timetable["tripLine"][trip] + 1]
+  range(trip, lineEnd).while(later =>
+    if reached[later] <= tripEvent[later] + position then
+      return false
+
+    if reached[later] == tripEvent[later + 1] then
+      search["touched"].push(later)
+    reached[later] = tripEvent[later] + position
+    return true
+  )
+
+val empty = <T>(list: T[]): Null => range(0, length(list)).for(_ => list.pop())
+
+val reset = (search: Search, timetable: Timetable): Null =>
+  val reached = search["reached"]
+  val tripEvent = timetable["tripEvent"]
+  search["touched"].for(trip => reached[trip] = tripEvent[trip + 1])
+  empty(search["touched"])
+  empty(search["from"])
+  empty(search["to"])
+  empty(search["parent"])
+  empty(search["transfer"])
+  empty(search["marked"])
+
+// Add the transfers which led to `segment` to `found`, once each. `seen` holds a bit per transfer.
+val collect = (search: Search, segment: Int32, seen: Int32[], found: Int32[]): Null =>
+  val marked = search["marked"]
+  var current = segment
+  while(() =>
+    if current <= 0 || marked[current] then
+      return false
+
+    marked[current] = true
+    val transfer = search["transfer"][current]
+    val bit = 1 << (transfer & 31)
+    if (seen[transfer >> 5] & bit) == 0 then
+      seen[transfer >> 5] = seen[transfer >> 5] | bit
+      found.push(transfer)
+    current = search["parent"][current]
+    return true
+  )
+
+// The events `(T, i + 1)` entering another cell on `level`, one search for each.
+export val borderEvents = (timetable: Timetable, cell: Int32[], level: Int32): Int32[] =>
+  val eventTrip = timetable["eventTrip"]
+  val station = timetable["eventStation"]
+  val found: Int32[] = []
+
+  range(1, timetable["events"]).for(e =>
+    if eventTrip[e] == eventTrip[e - 1] && cell[station[e]] >> level != cell[station[e - 1]] >> level then
+      found.push(e)
+  )
+
+  return found
+
+// The transfers needed to cross a cell on `level`, by the searches from each of `entries`, as
+// indexes into `transfers`.
+export val searchCells = (timetable: Timetable, transfers: Transfers, cell: Int32[], level: Int32, entries: Int32[]): Int32[] =>
+  val search = createSearch(timetable)
+  val found: Int32[] = []
+  val seen = arrayAllocateFilled(length(transfers["to"]) / 64 + 1, 0)
+  val station = timetable["eventStation"]
+  val tripEvent = timetable["tripEvent"]
+  val start = transfers["start"]
+  val boarded = transfers["to"]
+
+  entries.for(entry =>
+    val home = cell[station[entry]] >> level
+    search.enqueue(timetable, entry, -1, -1)
+    var segment = 0
+
+    while(() =>
+      if segment == length(search["from"]) then
+        return false
+
+      var event = search["from"][segment]
+      val last = search["to"][segment]
+
+      while(() =>
+        if event == last then
+          return false
+
+        if cell[station[event]] >> level != home then
+          search.collect(segment, seen, found)
+          return false
+
+        range(start[event], start[event + 1]).for(x =>
+          search.enqueue(timetable, tripEvent[boarded[2 * x]] + boarded[2 * x + 1], segment, x)
+        )
+        event = event + 1
+        return true
+      )
+
+      segment = segment + 1
+      return true
+    )
+
+    search.reset(timetable)
+  )
+
+  return found
+
+// The transfers of `previous` whose rank is `lowest` or more. `ids` numbers each transfer of
+// `previous` among all of them, and the ids of those kept are returned with them.
+export val keep = (previous: Transfers, ids: Int32[], rank: UInt8[], lowest: UInt8): [Transfers, Int32[]] =>
+  val before = previous["start"]
+  val boarded = previous["to"]
+  val events = length(before) - 1
+  val start = arrayAllocateFilled(events + 1, 0)
+  var kept = 0
+
+  range(0, events).for(event =>
+    range(before[event], before[event + 1]).for(x =>
+      if rank[ids[x]] >= lowest then
+        kept = kept + 1
+    )
+    start[event + 1] = kept
+  )
+
+  val to = arrayAllocateFilled(2 * kept, 0)
+  val id = arrayAllocateFilled(kept, 0)
+  var next = 0
+
+  range(0, length(ids)).for(x =>
+    if rank[ids[x]] >= lowest then
+      to[2 * next] = boarded[2 * x]
+      to[2 * next + 1] = boarded[2 * x + 1]
+      id[next] = ids[x]
+      next = next + 1
+  )
+
+  return [{ "start": start, "to": to }, id]

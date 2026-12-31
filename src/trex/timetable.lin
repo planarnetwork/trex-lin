@@ -1,0 +1,271 @@
+// The trips of one date as flat arrays.
+//
+// Trips of line `l` are `[lineTrip[l], lineTrip[l + 1])`; events (calls) of trip `t` are
+// `[tripEvent[t], tripEvent[t + 1])`. A line's trips call at the same stations and none overtakes
+// another. Departures of line `l` are also held by column: the departure at position `i` of its
+// `k`th trip is `departures[lineDepartures[l] + i * trips + k]`. The lines picking up at station
+// `s`, and where on them, are `[boardingStart[s], boardingStart[s + 1])`.
+//
+// Times are seconds after midnight at the start of the date, so a trip of the day before still
+// running has times from before it.
+
+import { arrayAllocateFilled, length, push, slice, sortBy } from "std/array"
+import { every, find, for, map, range, reduce, while } from "std/iter"
+import { error } from "std/object"
+import { join } from "std/string"
+import { DateNumber, StopTime } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { addDays, getDayOfWeek } from "../../lin_modules/gtfs-lin/src/date-util"
+import { runsOn } from "../../lin_modules/gtfs-lin/src/service"
+import { GtfsData } from "../gtfs/gtfs-loader"
+import { size } from "../gtfs/stop-table"
+import { Walks, buildWalks } from "./footpaths"
+
+export val DAY: Int32 = 86400
+
+// Later than any time, and small enough that sums of times stay within an Int32.
+export val NEVER: Int32 = 1073741823
+
+export val PICK_UP: UInt8 = 1u8
+export val SET_DOWN: UInt8 = 2u8
+
+export type Timetable = {
+  "stations": Int32,
+  "trips": Int32,
+  "lines": Int32,
+  "events": Int32,
+  "lineTrip": Int32[],
+  "lineDepartures": Int32[],
+  "departures": Int32[],
+  "tripLine": Int32[],
+  "tripEvent": Int32[],
+  "tripLength": Int32[],
+  // the feed's trip each trip is, as an index into the trips of GtfsData, and what to add to its times
+  "tripSource": Int32[],
+  "tripShift": Int32[],
+  "eventTrip": Int32[],
+  "eventStation": Int32[],
+  "eventArrival": Int32[],
+  "eventDeparture": Int32[],
+  "eventFlags": UInt8[],
+  // the interchange time at each station
+  "change": Int32[],
+  "boardingStart": Int32[],
+  "boardingLine": Int32[],
+  "boardingPosition": Int32[],
+  "walks": Walks
+}
+
+// A trip of the feed running on a date `shift` seconds from the one planned for.
+type Instance = { "source": Int32, "shift": Int32 }
+
+// The trips running on the date, and those of the day before still running after midnight.
+export val buildTimetable = (gtfs: GtfsData, date: DateNumber, previousDay: Boolean = true): Timetable | Error =>
+  val instances = running(gtfs, date, 0)
+  if previousDay then
+    running(gtfs, addDays(date, -1), 0 - DAY).for(instance => instances.push(instance))
+
+  return layOut(gtfs, groupLines(gtfs, instances))
+
+val running = (gtfs: GtfsData, date: DateNumber, shift: Int32): Instance[] =>
+  val dow = getDayOfWeek(date)
+  val calls = gtfs["calls"]
+  val instances: Instance[] = []
+
+  gtfs["trips"].for((trip, source) =>
+    val tripCalls = calls[source]
+    if trip["service"].runsOn(date, dow) && tripCalls[length(tripCalls) - 1]["arrivalTime"] + shift >= 0 then
+      instances.push({ "source": source, "shift": shift })
+  )
+
+  return instances
+
+// Puts each instance on the first line of its stopping pattern whose last trip is nowhere later.
+val groupLines = (gtfs: GtfsData, instances: Instance[]): Instance[][] =>
+  val calls = gtfs["calls"]
+  val sorted = instances.sortBy(i =>
+    val tripCalls = calls[i["source"]]
+    return [
+      tripCalls[0]["departureTime"] + i["shift"],
+      tripCalls[length(tripCalls) - 1]["arrivalTime"] + i["shift"],
+      i["source"],
+      i["shift"]
+    ]
+  )
+
+  val notLater = (earlier: Instance, instance: Instance): Boolean =>
+    val trip = calls[instance["source"]]
+    return calls[earlier["source"]].every((call, i) =>
+      call["arrivalTime"] + earlier["shift"] <= trip[i]["arrivalTime"] + instance["shift"] && call["departureTime"] + earlier["shift"] <= trip[i]["departureTime"] + instance["shift"]
+    )
+
+  val lines: Instance[][] = []
+  val patterns: { String: Instance[][] } = {}
+
+  sorted.for(instance =>
+    val stations = gtfs["callStations"][instance["source"]]
+    val key = calls[instance["source"]]
+      .map((call, i) =>
+        "${stations[i]}${if call["pickUp"] then "p" else ""}${if call["dropOff"] then "d" else ""}"
+      )
+      .join(",")
+    val pattern = patterns[key] ?? []
+    patterns[key] = pattern
+
+    val line = pattern.find(candidate => notLater(candidate[length(candidate) - 1], instance))
+    if line == null then
+      val created = [instance]
+      pattern.push(created)
+      lines.push(created)
+    else
+      line.push(instance)
+  )
+
+  return lines
+
+// The flags of a call. A journey cannot start by alighting at the first or end by boarding at the last.
+val flagsOf = (calls: StopTime[], position: Int32): UInt8 =>
+  val call = calls[position]
+  val pickUp = if call["pickUp"] && position < length(calls) - 1 then PICK_UP else 0u8
+  val setDown = if call["dropOff"] && position > 0 then SET_DOWN else 0u8
+  return pickUp | setDown
+
+val layOut = (gtfs: GtfsData, lines: Instance[][]): Timetable | Error =>
+  val calls = gtfs["calls"]
+  val callStations = gtfs["callStations"]
+  val stations = gtfs["stopTable"].size()
+  var trips = 0
+  var events: Int64 = 0
+
+  lines.for(line =>
+    trips = trips + length(line)
+    events = events + length(line) * length(calls[line[0]["source"]])
+  )
+
+  if events >= 1073741824 then
+    return error("Too many calls in one day: ${events}")
+
+  val count: Int32 = lines.reduce(0, (sum: Int32, line) => sum + length(line) * length(calls[line[0]["source"]]))
+  val lineTrip = arrayAllocateFilled(length(lines) + 1, 0)
+  val lineDepartures = arrayAllocateFilled(length(lines) + 1, 0)
+  val departures = arrayAllocateFilled(count, 0)
+  val tripLine = arrayAllocateFilled(trips, 0)
+  val tripEvent = arrayAllocateFilled(trips + 1, 0)
+  val tripLength = arrayAllocateFilled(trips, 0)
+  val tripSource = arrayAllocateFilled(trips, 0)
+  val tripShift = arrayAllocateFilled(trips, 0)
+  val eventTrip = arrayAllocateFilled(count, 0)
+  val eventStation = arrayAllocateFilled(count, 0)
+  val eventArrival = arrayAllocateFilled(count, 0)
+  val eventDeparture = arrayAllocateFilled(count, 0)
+  val eventFlags = arrayAllocateFilled(count, 0u8)
+  val boardingStart = arrayAllocateFilled(stations + 1, 0)
+
+  var trip = 0
+  var event = 0
+
+  lines.for((line, l) =>
+    val firstEvent = event
+    val tripCalls = length(calls[line[0]["source"]])
+    lineTrip[l] = trip
+    lineDepartures[l] = firstEvent
+
+    line.for((instance, k) =>
+      val source = instance["source"]
+      val shift = instance["shift"]
+      tripLine[trip] = l
+      tripEvent[trip] = event
+      tripLength[trip] = tripCalls
+      tripSource[trip] = source
+      tripShift[trip] = shift
+
+      range(0, tripCalls).for(i =>
+        val call = calls[source][i]
+        eventTrip[event] = trip
+        eventStation[event] = callStations[source][i]
+        eventArrival[event] = call["arrivalTime"] + shift
+        eventDeparture[event] = call["departureTime"] + shift
+        eventFlags[event] = flagsOf(calls[source], i)
+        departures[firstEvent + i * length(line) + k] = eventDeparture[event]
+        event = event + 1
+      )
+
+      trip = trip + 1
+    )
+
+    range(0, tripCalls).for(i =>
+      if (eventFlags[firstEvent + i] & PICK_UP) != 0u8 then
+        val s = eventStation[firstEvent + i] + 1
+        boardingStart[s] = boardingStart[s] + 1
+    )
+  )
+  lineTrip[length(lines)] = trip
+  lineDepartures[length(lines)] = event
+  tripEvent[trips] = event
+
+  range(0, stations).for(s => boardingStart[s + 1] = boardingStart[s + 1] + boardingStart[s])
+
+  val boardingLine = arrayAllocateFilled(boardingStart[stations], 0)
+  val boardingPosition = arrayAllocateFilled(boardingStart[stations], 0)
+  val next = boardingStart.slice(0, stations)
+
+  range(0, length(lines)).for(l =>
+    val first = tripEvent[lineTrip[l]]
+    range(first, tripEvent[lineTrip[l] + 1]).for(e =>
+      if (eventFlags[e] & PICK_UP) != 0u8 then
+        val boarding = next[eventStation[e]]
+        next[eventStation[e]] = boarding + 1
+        boardingLine[boarding] = l
+        boardingPosition[boarding] = e - first
+    )
+  )
+
+  return {
+    "stations": stations,
+    "trips": trips,
+    "lines": length(lines),
+    "events": count,
+    "lineTrip": lineTrip,
+    "lineDepartures": lineDepartures,
+    "departures": departures,
+    "tripLine": tripLine,
+    "tripEvent": tripEvent,
+    "tripLength": tripLength,
+    "tripSource": tripSource,
+    "tripShift": tripShift,
+    "eventTrip": eventTrip,
+    "eventStation": eventStation,
+    "eventArrival": eventArrival,
+    "eventDeparture": eventDeparture,
+    "eventFlags": eventFlags,
+    "change": gtfs["interchange"].slice(0),
+    "boardingStart": boardingStart,
+    "boardingLine": boardingLine,
+    "boardingPosition": boardingPosition,
+    "walks": buildWalks(gtfs)
+  }
+
+export val longestTrip = (timetable: Timetable): Int32 =>
+  timetable["tripLength"].reduce(0, (longest: Int32, n) => if n > longest then n else longest)
+
+// The first trip of `line` leaving position `position` at or after `ready`, or null.
+export val earliestTrip = (timetable: Timetable, line: Int32, position: Int32, ready: Int32): Int32 | Null =>
+  val firstTrip = timetable["lineTrip"][line]
+  val count = timetable["lineTrip"][line + 1] - firstTrip
+  val base = timetable["lineDepartures"][line] + position * count
+  val departures = timetable["departures"]
+  var low = 0
+  var high = count
+
+  while(() =>
+    if low >= high then
+      return false
+
+    val middle = (low + high) >> 1
+    if departures[base + middle] < ready then
+      low = middle + 1
+    else
+      high = middle
+    return true
+  )
+
+  return if low == count then null else firstTrip + low

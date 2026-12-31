@@ -1,0 +1,146 @@
+// The walks a passenger can make between two trips.
+//
+// T-REX takes at most one walk between trips, so footpaths that lead on from one another are joined
+// into a walk of their own. As CSA charges it, each footpath takes the interchange time of the
+// station it leaves and then its own duration, and boarding at the end takes the interchange time
+// there. A walk's duration is that total without the last, and its legs are the footpaths on the
+// shortest way.
+
+import { arrayAllocateFilled, length, push, removeAt, reverse, slice, sortBy } from "std/array"
+import { for, find, map, range, some, while } from "std/iter"
+import { StopIdx, indexOf, size } from "../gtfs/stop-table"
+import { GtfsData } from "../gtfs/gtfs-loader"
+
+// The walks out of station `s` are `[walkStart[s], walkStart[s + 1])`, in order of destination.
+// `walkLast` is the last footpath of each, as an index into the feed's transfers. The walks ending
+// at station `s` are `intoWalk[intoStart[s]]` to `intoWalk[intoStart[s + 1]]`.
+export type Walks = { "walkStart": Int32[], "walkFrom": Int32[], "walkTo": Int32[], "walkDuration": Int32[], "walkLast": Int32[], "intoStart": Int32[], "intoWalk": Int32[] }
+
+type Edge = { "to": StopIdx, "cost": Int32, "footpath": Int32 }
+
+// The cheapest way found to each station from one, reused from station to station. A station not
+// reached has a cost of -1.
+type Paths = { "cost": Int32[], "last": Int32[], "reached": Int32[], "open": Int32[] }
+
+export val buildWalks = (gtfs: GtfsData): Walks =>
+  val stops = gtfs["stopTable"]
+  val stations = stops.size()
+  val interchange = gtfs["interchange"]
+  val edges: Edge[][] = range(0, stations).map(_ =>
+    val out: Edge[] = []
+    return out
+  )
+
+  gtfs["transfers"].for((transfer, footpath) =>
+    val from = stops.indexOf(transfer["origin"])
+    edges[from].push({
+      "to": stops.indexOf(transfer["destination"]),
+      "cost": interchange[from] + transfer["duration"],
+      "footpath": footpath
+    })
+  )
+
+  val walks: Walks = {
+    "walkStart": arrayAllocateFilled(stations + 1, 0),
+    "walkFrom": [],
+    "walkTo": [],
+    "walkDuration": [],
+    "walkLast": [],
+    "intoStart": arrayAllocateFilled(stations + 1, 0),
+    "intoWalk": []
+  }
+  val paths: Paths = {
+    "cost": arrayAllocateFilled(stations, -1),
+    "last": arrayAllocateFilled(stations, -1),
+    "reached": [],
+    "open": []
+  }
+  val intoStart = walks["intoStart"]
+
+  range(0, stations).for(source =>
+    if length(edges[source]) > 0 then
+      shortestPaths(paths, edges, source).for(station =>
+        walks["walkFrom"].push(source)
+        walks["walkTo"].push(station)
+        walks["walkDuration"].push(paths["cost"][station])
+        walks["walkLast"].push(paths["last"][station])
+        intoStart[station + 1] = intoStart[station + 1] + 1
+      )
+      paths["reached"].for(station => paths["cost"][station] = -1)
+      paths["reached"] = []
+    walks["walkStart"][source + 1] = length(walks["walkTo"])
+  )
+
+  range(0, stations).for(s => intoStart[s + 1] = intoStart[s + 1] + intoStart[s])
+
+  walks["intoWalk"] = arrayAllocateFilled(length(walks["walkTo"]), 0)
+  val next = intoStart.slice(0, stations)
+  walks["walkTo"].for((station, walk) =>
+    walks["intoWalk"][next[station]] = walk
+    next[station] = next[station] + 1
+  )
+
+  return walks
+
+// Dijkstra from one station: the other stations reached, in station order. Of the stations equally
+// near, the one reached first is expanded first.
+val shortestPaths = (paths: Paths, edges: Edge[][], source: StopIdx): StopIdx[] =>
+  val cost = paths["cost"]
+  val last = paths["last"]
+  val open = paths["open"]
+  cost[source] = 0
+  paths["reached"].push(source)
+  open.push(source)
+
+  while(() =>
+    if length(open) == 0 then
+      return false
+
+    var nearest = 0
+    range(1, length(open)).for(i =>
+      if cost[open[i]] < cost[open[nearest]] then
+        nearest = i
+    )
+    val station = open[nearest]
+    open.removeAt(nearest)
+
+    edges[station].for(edge =>
+      val to = edge["to"]
+      val total = cost[station] + edge["cost"]
+      val known = cost[to]
+      if known < 0 || total < known then
+        if known < 0 then
+          paths["reached"].push(to)
+        cost[to] = total
+        last[to] = edge["footpath"]
+        if !open.some(other => other == to) then
+          open.push(to)
+    )
+    return true
+  )
+
+  return paths["reached"].slice(1, length(paths["reached"])).sortBy(station => station)
+
+// The walk from one station to another, or null.
+export val walkBetween = (walks: Walks, from: StopIdx, to: StopIdx): Int32 | Null =>
+  val walkTo = walks["walkTo"]
+  return range(walks["walkStart"][from], walks["walkStart"][from + 1]).find(w => walkTo[w] == to)
+
+// The footpaths of a walk, in the order walked, as indexes into the feed's transfers.
+export val footpathsOf = (walks: Walks, walk: Int32, gtfs: GtfsData): Int32[] =>
+  val source = walks["walkFrom"][walk]
+  val footpaths: Int32[] = []
+  var station = walks["walkTo"][walk]
+
+  while(() =>
+    if station == source then
+      return false
+
+    // every station on a shortest way is reached by the walk to it
+    val footpath = walks["walkLast"][walks.walkBetween(source, station) ?? walk]
+    footpaths.push(footpath)
+    station = gtfs["stopTable"].indexOf(gtfs["transfers"][footpath]["origin"])
+    return true
+  )
+
+  return footpaths.reverse()
