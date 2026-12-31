@@ -1,0 +1,123 @@
+// Times loading the feed, preparing a date and the queries over it.
+//
+//   lin build test/performance.lin -o performance && ./performance gtfs.zip [threads] [yyyymmdd]
+
+import { length } from "std/array"
+import { Date } from "std/datetime"
+import { readFile } from "std/fs"
+import { args, print, printErr } from "std/io"
+import { filter, find, for, range } from "std/iter"
+import { toFixed } from "std/math"
+import { parseInt32 } from "std/number"
+import { join, split, startsWith } from "std/string"
+import { elapsed, startTimer } from "std/time"
+import { loadGTFS } from "../lin_modules/gtfs-lin/src/gtfs-loader"
+import { toGtfsData } from "../src/gtfs/gtfs-loader"
+import { journeyFactory } from "../src/journey/journey-factory"
+import { DepartAfterQuery, departAfterQuery, plan as planDepartAfter } from "../src/query/depart-after-query"
+import { RangeQuery, rangeQuery, plan as planRange } from "../src/query/range-query"
+import { trex } from "../src/query/trex"
+import { TrexData, loadPreparation, prepare, savePreparation } from "../src/trex/preparation"
+import { queries } from "./queries"
+
+// The most memory the process has had resident, where the system says.
+val peakMemory = (): String =>
+  val status = readFile("/proc/self/status")
+
+  return match status
+    is Error => "unknown"
+    else => status.split("\n").find(line => line.startsWith("VmHWM")) ?? "unknown"
+
+val dateOf = (value: Int32): Date => {
+  "year": value / 10000,
+  "month": value / 100 % 100,
+  "day": value % 100
+}
+
+// The times each round asks each query, so that a round is long enough to time.
+val REPEATS = 20
+
+// The quickest of five rounds of the queries, in milliseconds a query, and what they found.
+val time = (name: String, plan: (String[], String[]) => Int32): Null =>
+  var best: Int64 = 2147483647
+  var journeys = 0
+
+  range(0, 5).for(_ =>
+    val timer = startTimer()
+    range(0, REPEATS).for(_ =>
+      journeys = 0
+      queries.for(([origins, destinations]) => journeys = journeys + plan(origins, destinations))
+    )
+    val taken = elapsed(timer)
+    if taken < best then
+      best = taken
+  )
+
+  val each = toFixed(best / (REPEATS * length(queries) * 1.0), 3)
+  print(
+    "${name}: ${each}ms a query, ${journeys} journeys from ${length(queries)} queries"
+  )
+
+val run = (data: TrexData, date: Date): Null =>
+  val planner = trex(data)
+  val factory = journeyFactory(data)
+  val departAfter = departAfterQuery(planner, factory)
+  val wholeDay = rangeQuery(planner, factory)
+
+  time("depart after", (origins, destinations) =>
+    val found = planDepartAfter(departAfter, origins, destinations, date, 36000)
+    return if found is Error then 0 else length(found)
+  )
+  time("range", (origins, destinations) =>
+    val found = planRange(wholeDay, origins, destinations, date)
+    return if found is Error then 0 else length(found)
+  )
+  print("Peak memory: ${peakMemory()}")
+
+val main = (feed: String, threads: Int32, date: Date): Null =>
+  val loading = startTimer()
+  val read = loadGTFS(feed)
+  print("initial load: ${elapsed(loading)}ms")
+  if read is Error then
+    return printErr(read["message"])
+
+  val converting = startTimer()
+  val gtfs = toGtfsData(read)
+  print("toGtfsData: ${elapsed(converting)}ms")
+  if gtfs is Error then
+    return printErr(gtfs["message"])
+
+  val preparing = startTimer()
+  val data = prepare(gtfs, date, { "threads": threads })
+  print("prepare, ${threads} threads: ${elapsed(preparing)}ms")
+  if data is Error then
+    return printErr(data["message"])
+
+  print("Peak memory after preparing: ${peakMemory()}")
+  val saving = startTimer()
+  val bytes = savePreparation(data)
+  if bytes is Error then
+    return printErr(bytes["message"])
+
+  print("save: ${elapsed(saving)}ms, ${length(bytes)} bytes")
+  val restoring = startTimer()
+  val loaded = loadPreparation(gtfs, bytes)
+  print("load preparation: ${elapsed(restoring)}ms")
+  if loaded is Error then
+    return printErr(loaded["message"])
+
+  run(data, date)
+
+val arguments = args()
+val number = (i: Int32, otherwise: Int32): Int32 =>
+  if length(arguments) <= i then
+    return otherwise
+
+  val value = parseInt32(arguments[i])
+  return if value is Int32 then value else otherwise
+
+main(
+  if length(arguments) > 0 then arguments[0] else "gtfs.zip",
+  number(1, 8),
+  dateOf(number(2, 20270112))
+)

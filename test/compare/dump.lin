@@ -1,0 +1,153 @@
+// Writes what the port prepares and plans over a feed, in the form dump.mjs writes what the
+// original does.
+//
+//   lin build dump.lin -o dump && ./dump <gtfs.zip> [yyyymmdd] > port.txt
+
+import { length } from "std/array"
+import { Date } from "std/datetime"
+import { args, exit, print, printErr } from "std/io"
+import { filter, flatMap, for, map, range, reduce } from "std/iter"
+import { parseInt32, toInt32 } from "std/number"
+import { join } from "std/string"
+import { Time } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { GtfsData, loadGtfs } from "../../src/gtfs/gtfs-loader"
+import { nameOf, size } from "../../src/gtfs/stop-table"
+import { Journey, TimetableLeg } from "../../src/journey/journey"
+import { journeyFactory } from "../../src/journey/journey-factory"
+import { DepartAfterQuery, departAfterQuery, plan as planDepartAfter } from "../../src/query/depart-after-query"
+import { multipleCriteriaFilter } from "../../src/query/multiple-criteria-filter"
+import { RangeQuery, rangeQuery, plan as planRange } from "../../src/query/range-query"
+import { trex } from "../../src/query/trex"
+import { TrexData, prepare } from "../../src/trex/preparation"
+import { queries } from "../queries"
+
+val hash = (values: Int32[]): Int64 =>
+  values.reduce(0i64, (h: Int64, value: Int32) => (h * 31 + value + 200000) % 1000000007)
+
+val time = (value: Time): String => if value >= 2147483647 then "-" else "${value}"
+
+val write = (journeys: Journey[] | Error): Null =>
+  if journeys is Error then
+    print(journeys["message"])
+    return exit(1)
+
+  journeys.for(j =>
+    print(
+      "J ${j["origin"]} ${j["destination"]} ${j["departureTime"]} ${j["arrivalTime"]}"
+    )
+
+    j["legs"].for(leg =>
+      match leg
+        is TimetableLeg =>
+          val stopTimes = leg["stopTimes"]
+          val trip = leg["trip"]
+          val stops = stopTimes.map(s =>
+            "${s["stop"]}:${s["arrivalTime"]}:${s["departureTime"]}:${if s["pickUp"] then 1 else 0}${if s["dropOff"] then 1 else 0}"
+          )
+          print(
+            "R ${leg["origin"]} ${leg["destination"]} ${trip["tripId"]} ${stops.join(" ")}"
+          )
+        else =>
+          print(
+            "T ${leg["origin"]} ${leg["destination"]} ${leg["duration"]} ${time(leg["startTime"])} ${time(leg["endTime"])}"
+          )
+    )
+  )
+
+val summary = (data: TrexData): Null =>
+  val gtfs = data["gtfs"]
+  val timetable = data["timetable"]
+  val overlays = data["overlays"]
+  val walks = timetable["walks"]
+  val codes = range(0, gtfs["stopTable"].size()).map(s => gtfs["stopTable"].nameOf(s))
+
+  print(
+    "stations ${timetable["stations"]} trips ${timetable["trips"]} lines ${timetable["lines"]} events ${timetable["events"]}"
+  )
+  print("codes ${codes.join(",")}")
+  print("lineTrip ${hash(timetable["lineTrip"])}")
+  print("eventStation ${hash(timetable["eventStation"])}")
+  print("eventArrival ${hash(timetable["eventArrival"])}")
+  print("eventDeparture ${hash(timetable["eventDeparture"])}")
+  print("eventFlags ${hash(timetable["eventFlags"].map((f): Int32 => f))}")
+  print("walkFrom ${hash(walks["walkFrom"])}")
+  print("walkTo ${hash(walks["walkTo"])}")
+  print("walkDuration ${hash(walks["walkDuration"])}")
+  print("walkLast ${hash(walks["walkLast"])}")
+  print("cell ${hash(overlays["cell"])}")
+  print("rank ${hash(data["rank"].map((r): Int32 => r))}")
+  overlays["byLevel"].for((transfers, level) =>
+    print(
+      "level ${level} transfers ${length(transfers["to"]) / 2} ${hash(transfers["start"])} ${hash(transfers["to"])}"
+    )
+  )
+
+val dump = (gtfs: GtfsData, date: Date): Null =>
+  val data = prepare(gtfs, date, { "threads": 8 })
+  if data is Error then
+    printErr(data["message"])
+    return exit(1)
+
+  summary(data)
+
+  val planner = trex(data)
+  val factory = journeyFactory(data)
+  val filters = [multipleCriteriaFilter()]
+  val departAfter = departAfterQuery(planner, factory)
+  val filtered = departAfterQuery(planner, factory, filters)
+  val window = rangeQuery(planner, factory)
+  val filteredWindow = rangeQuery(planner, factory, filters)
+
+  val at = (origins: String[], destinations: String[], departure: Time): Null =>
+    print("D ${origins.join(",")} ${destinations.join(",")} ${departure}")
+    write(planDepartAfter(departAfter, origins, destinations, date, departure))
+    print("F")
+    write(planDepartAfter(filtered, origins, destinations, date, departure))
+
+  val between = (origins: String[], destinations: String[], from: Time, to: Time): Null =>
+    print("G ${origins.join(",")} ${destinations.join(",")} ${from} ${to}")
+    write(planRange(window, origins, destinations, date, from, to))
+    print("F")
+    write(planRange(filteredWindow, origins, destinations, date, from, to))
+
+  queries.for(([origins, destinations]) =>
+    [0, 18000, 36000, 63000, 82800].for(departure => at(origins, destinations, departure))
+    between(origins, destinations, 0, 86399)
+  )
+
+  // stations as often as trains call at them
+  val calls = gtfs["callStations"].flatMap(stations => stations)
+  var state: Int64 = 20261231
+  val next = (below: Int32): Int32 =>
+    state = state * 48271 % 2147483647
+    return toInt32(state % below)
+
+  val busy = (): String => gtfs["stopTable"].nameOf(calls[next(length(calls))])
+
+  range(0, 3000).for(_ =>
+    val origin = busy()
+    val destination = busy()
+    at([origin], [destination], 60 * next(24 * 60))
+  )
+
+  range(0, 500).for(_ =>
+    val origin = busy()
+    val destination = busy()
+    val from = 60 * next(22 * 60)
+    between([origin], [destination], from, from + 60 * next(180))
+  )
+
+val arguments = args()
+val given = parseInt32(if length(arguments) > 1 then arguments[1] else "20270112")
+val day = if given is Int32 then given else 20270112
+val gtfs = loadGtfs(arguments[0])
+
+if gtfs is Error then
+  printErr(gtfs["message"])
+  exit(1)
+else
+  dump(gtfs, {
+    "year": day / 10000,
+    "month": day / 100 % 100,
+    "day": day % 100
+  })
