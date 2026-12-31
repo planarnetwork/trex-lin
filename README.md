@@ -27,8 +27,8 @@ Reading the feed is [gtfs-lin](https://github.com/planarnetwork/gtfs-lin)'s job,
 dependency. Name this package in the `dependencies` of your `lin-package.json` and run
 `scripts/packages.sh install`.
 
-The examples follow on from one another, and their output is over the GB rail feed of 17 December
-2026.
+The examples follow on from one another, and their output is over the GB rail feed built on 30
+December 2026.
 
 ### Preparation
 
@@ -213,24 +213,24 @@ footpaths are read, all of which is the same here.
 
 ## Performance
 
-GB rail feed of 17 December 2026, 2027-01-12, on an AMD Ryzen Threadripper 9980X restricted to eight
-logical processors, with a load average of 3 to 9 from other work. Lin 2.3.0 and Node 26.15.1, run in
-turn, the best of three runs. The queries are those of `test/queries.lin`.
+trex-lin 0.1.0 against [trex](https://github.com/planarnetwork/trex) at commit 302b96f, on the GB rail feed
+built on 30 December 2026, preparing and planning 12 January 2027. Lin 2.3.1 and Node 26.15.1 on an AMD
+Ryzen Threadripper 9980X restricted to eight logical processors, with Linux 7.0, on 31 December 2026 at a
+load below 6. Median of three runs on 8 threads and three on 1, taken in turn; loading and query times are
+the median of all six. The queries are those of `test/queries.lin`, each run timing the quickest of five
+rounds.
 
 | | Lin | TypeScript (Node) |
 |---|---|---|
-| Loading the feed | 0.74 s | 2.4 s |
-| Preparing, 8 threads | 2.7 s | 2.9 s |
-| Preparing, 1 thread | 17 s | 19 s |
+| Loading the feed | 1.2 s | 3.6 s |
+| Preparing, 8 threads | 2.6 s | 3.0 s |
+| Preparing, 1 thread | 15.6 s | 19.5 s |
 | Saved preparation | 16 MB | 16 MB |
-| Loading a saved preparation | 0.08 s | 0.15 s |
-| Depart after query | 0.14 ms | 0.22 ms |
-| Range query over the day | 1.8 ms | 2.2 ms |
-| Peak memory, preparing on 8 threads | 550 MB | 860 MB |
-| Peak memory, preparing on 1 thread | 440 MB | 690 MB |
-
-The times of preparing and of range queries vary by up to 40% between runs on a machine that is busy,
-and on 8 threads the two ranges overlap.
+| Loading a saved preparation | 0.08 s | 0.17 s |
+| Depart after query | 0.15 ms | 0.22 ms |
+| Range query over the day | 1.8 ms | 2.1 ms |
+| Peak memory, preparing on 8 threads | 670 MB | 1,030 MB |
+| Peak memory, preparing on 1 thread | 580 MB | 860 MB |
 
 ## Contributing
 

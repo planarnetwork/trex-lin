@@ -18,19 +18,20 @@ lin build dump.lin -o dump && ./dump gtfs.zip 20270112 > port.txt
 cmp original.txt port.txt
 ```
 
-The original has to answer sets of stations as places, as the port does, which it does from
+The original has to find the best journeys to any station of a group, as the port does, which it does
+from
 [planarnetwork/trex#1](https://github.com/planarnetwork/trex/pull/1).
 
-Result against trex 0.1.0 over the GB rail feed of 17 December 2026: the two files are identical for each of 12, 16 and
+Result against trex at commit 302b96f over the GB rail feed built on 30 December 2026: the two files are identical for each of 12, 16 and
 17 January 2027.
 
 | | 12 January | 16 January | 17 January |
 |---|---|---|---|
 | depart after queries | 3,120 | 3,120 | 3,120 |
 | range queries | 524 | 524 | 524 |
-| journeys | 13,699 | 12,713 | 10,754 |
-| train legs | 31,551 | 32,983 | 28,245 |
-| footpaths | 9,925 | 9,798 | 9,278 |
+| journeys | 13,433 | 12,706 | 11,018 |
+| train legs | 31,345 | 33,421 | 29,268 |
+| footpaths | 10,064 | 10,141 | 9,896 |
 
 `performance.mjs` times the original as `../performance.lin` times the port:
 
