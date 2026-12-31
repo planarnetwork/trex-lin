@@ -2,13 +2,17 @@
 // enough to matter there. Both queries give every journey that no other beats on arrival and number
 // of trips, and the range query on departure too.
 //
+// Both take the sets as places: a journey does not walk from one origin to another or from one
+// destination to another, and a trip which calls at several origins is boarded at the last.
+//
 // With no levels in the overlays this is Trip-Based routing.
 //
 // A TrexAlgorithm holds the working memory of its queries, so each thread needs its own. The loops
 // over the transfers are written out in the round itself, which is quicker than calling into them.
 
-import { arrayAllocateFilled, length, push, reverse, sortBy } from "std/array"
-import { find, for, range as iterRange, some, while } from "std/iter"
+import { arrayAllocateFilled, contains, length, push, reverse, sort, sortBy } from "std/array"
+import { find, for, range as iterRange, reduce, some, while } from "std/iter"
+import { entries } from "std/object"
 import { toUInt8 } from "std/number"
 import { Connection, Result } from "../journey/connection"
 import { StopIdx } from "../gtfs/stop-table"
@@ -17,7 +21,7 @@ import { Overlays, rows } from "./overlays"
 import { COLUMNS, ReachedTable, clear, mark, reachedTable, widen } from "./reached-table"
 import { Segments, segments } from "./segments"
 import { TargetSearch, aimAt, arrivalVia, lastWalk, scan, targetSearch } from "./target-search"
-import { NEVER, Timetable, earliestTrip } from "./timetable"
+import { NEVER, PICK_UP, Timetable, earliestTrip } from "./timetable"
 
 // Above the number of boardings, so that a departure and a boarding's number make one sorting key.
 val BOARDINGS: Int64 = 16777216
@@ -76,10 +80,12 @@ export val trexAlgorithm = (timetable: Timetable, overlays: Overlays): TrexAlgor
 // The journeys from the stations `origins` to `destinations` leaving at or after `time`, by
 // ascending trips.
 export val departAfter = (algorithm: TrexAlgorithm, origins: StopIdx[], destinations: StopIdx[], time: Int32): Result[] =>
-  algorithm.start(origins, destinations)
+  // in one order however they are listed, so that a tie between journeys goes the same way
+  val targets = ascending(destinations)
+  algorithm.start(ascending(origins), targets)
   algorithm.collectEarliest(time)
 
-  val walk = algorithm.shortestWalk(destinations)
+  val walk = algorithm.shortestWalk(targets)
   if walk != null then
     val arrival = time + algorithm["timetable"]["walks"]["walkDuration"][walk]
     algorithm.improve(1, arrival)
@@ -99,7 +105,8 @@ export val departAfter = (algorithm: TrexAlgorithm, origins: StopIdx[], destinat
 // Boardings are grouped by departure and taken latest first, each group running the rounds of a
 // query on what the groups before it have scanned and found.
 export val range = (algorithm: TrexAlgorithm, origins: StopIdx[], destinations: StopIdx[], from: Int32, to: Int32): Result[] =>
-  algorithm.start(origins, destinations)
+  val targets = ascending(destinations)
+  algorithm.start(ascending(origins), targets)
   algorithm.collectBetween(from, to)
 
   val departures = algorithm["boardingDeparture"]
@@ -110,7 +117,7 @@ export val range = (algorithm: TrexAlgorithm, origins: StopIdx[], destinations: 
     val earlier: Int64 = to + 1 - departures[i]
     return earlier * BOARDINGS - i
   )
-  val walk = algorithm.shortestWalk(destinations)
+  val walk = algorithm.shortestWalk(targets)
   val count = length(order)
   var next = 0
 
@@ -138,6 +145,8 @@ export val range = (algorithm: TrexAlgorithm, origins: StopIdx[], destinations: 
   )
 
   return algorithm["results"]
+
+val ascending = (stations: StopIdx[]): StopIdx[] => stations.sort((a, b) => a - b)
 
 val start = (algorithm: TrexAlgorithm, origins: StopIdx[], destinations: StopIdx[]): Null =>
   algorithm["origins"] = origins
@@ -212,45 +221,61 @@ val addBoarding = (algorithm: TrexAlgorithm, trip: Int32, position: Int32, depar
   algorithm["boardingPosition"].push(position + 1)
   algorithm["boardingDeparture"].push(departure)
 
+// The stations a journey can board its first trip at, each with how long after setting off: the
+// origins at once, and those walked to from them by the shortest of the walks. A walk to another
+// origin is never one, as nothing is sooner than being there.
+val startingStations = (algorithm: TrexAlgorithm): { StopIdx: Int32 } =>
+  val timetable = algorithm["timetable"]
+  val walks = timetable["walks"]
+  val starts: { StopIdx: Int32 } = {}
+  algorithm["origins"].for(origin => starts[origin] = 0)
+
+  algorithm["origins"].for(origin =>
+    iterRange(walks["walkStart"][origin], walks["walkStart"][origin + 1]).for(w =>
+      val station = walks["walkTo"][w]
+      val walking = walks["walkDuration"][w] + timetable["change"][station]
+      if walking < (starts[station] ?? NEVER) then
+        starts[station] = walking
+    )
+  )
+
+  return starts
+
 // The first trip of each line that can be caught at an origin, or after walking from one.
 val collectEarliest = (algorithm: TrexAlgorithm, time: Int32): Null =>
   val timetable = algorithm["timetable"]
-  val walks = timetable["walks"]
 
-  val collect = (station: Int32, ready: Int32): Null =>
-    iterRange(timetable["boardingStart"][station], timetable["boardingStart"][station + 1]).for(k =>
-      val position = timetable["boardingPosition"][k]
-      val trip = earliestTrip(timetable, timetable["boardingLine"][k], position, ready)
-      if trip != null then
-        algorithm.addBoarding(trip, position, time)
+  algorithm
+    .startingStations()
+    .entries()
+    .for(([station, walking]) =>
+      iterRange(
+        timetable["boardingStart"][station],
+        timetable["boardingStart"][station + 1]
+      ).for(k =>
+        val position = timetable["boardingPosition"][k]
+        val trip = earliestTrip(timetable, timetable["boardingLine"][k], position, time + walking)
+        if trip != null then
+          algorithm.addBoarding(trip, position, time)
+      )
     )
-
-  algorithm["origins"].for(origin =>
-    collect(origin, time)
-    iterRange(walks["walkStart"][origin], walks["walkStart"][origin + 1]).for(w =>
-      val to = walks["walkTo"][w]
-      collect(to, time + walks["walkDuration"][w] + timetable["change"][to])
-    )
-  )
 
 // Every trip that can be caught by setting off between `from` and `to`, with the latest time to set
 // off for it, and the first of each line after that, which counts as setting off at `to + 1`.
 val collectBetween = (algorithm: TrexAlgorithm, from: Int32, to: Int32): Null =>
   val timetable = algorithm["timetable"]
-  val walks = timetable["walks"]
 
-  val collect = (station: Int32, walking: Int32): Null =>
-    iterRange(timetable["boardingStart"][station], timetable["boardingStart"][station + 1]).for(k =>
-      algorithm.collectLine(timetable["boardingLine"][k], timetable["boardingPosition"][k], from, to, walking)
+  algorithm
+    .startingStations()
+    .entries()
+    .for(([station, walking]) =>
+      iterRange(
+        timetable["boardingStart"][station],
+        timetable["boardingStart"][station + 1]
+      ).for(k =>
+        algorithm.collectLine(timetable["boardingLine"][k], timetable["boardingPosition"][k], from, to, walking)
+      )
     )
-
-  algorithm["origins"].for(origin =>
-    collect(origin, 0)
-    iterRange(walks["walkStart"][origin], walks["walkStart"][origin + 1]).for(w =>
-      val station = walks["walkTo"][w]
-      collect(station, walks["walkDuration"][w] + timetable["change"][station])
-    )
-  )
 
 val collectLine = (algorithm: TrexAlgorithm, line: Int32, position: Int32, from: Int32, to: Int32, walking: Int32): Null =>
   val timetable = algorithm["timetable"]
@@ -447,9 +472,11 @@ val connectionsTo = (algorithm: TrexAlgorithm, segment: Int32, alight: Int32, de
   var event = alight
 
   while(() =>
-    val boarding = algorithm["queue"]["boarding"][s]
+    val parent = algorithm["queue"]["parent"][s]
+    val queued = algorithm["queue"]["boarding"][s]
+    val boarding = if parent < 0 then algorithm.lastOrigin(queued, event) else queued
     connections.push({ "board": boarding, "alight": event })
-    s = algorithm["queue"]["parent"][s]
+    s = parent
 
     if s < 0 then
       val walk = algorithm.firstWalk(boarding, departure)
@@ -470,14 +497,27 @@ val connectionsTo = (algorithm: TrexAlgorithm, segment: Int32, alight: Int32, de
 
   return connections.reverse()
 
-// The walk that begins a journey boarding at `boarding`, or null where it can be boarded at an origin.
+// Where to board a journey's first trip: the last origin it picks up at before `alight`, else
+// `boarding`.
+val lastOrigin = (algorithm: TrexAlgorithm, boarding: Int32, alight: Int32): Int32 =>
+  val flags = algorithm["timetable"]["eventFlags"]
+  val station = algorithm["timetable"]["eventStation"]
+
+  return iterRange(boarding + 1, alight).reduce(boarding, (last, e) =>
+    if (flags[e] & PICK_UP) != 0u8 && algorithm["origins"].contains(station[e]) then
+      e
+    else
+      last
+  )
+
+// The walk that begins a journey boarding at `boarding`, or null where that is at an origin.
 val firstWalk = (algorithm: TrexAlgorithm, boarding: Int32, departure: Int32): Int32 | Null =>
   val timetable = algorithm["timetable"]
   val walks = timetable["walks"]
   val station = timetable["eventStation"][boarding]
   val leaves = timetable["eventDeparture"][boarding]
 
-  if algorithm["origins"].some(origin => origin == station) && leaves >= departure then
+  if algorithm["origins"].contains(station) then
     return null
 
   var best: Int32 | Null = null

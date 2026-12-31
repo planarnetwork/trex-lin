@@ -18,6 +18,9 @@ lin build dump.lin -o dump && ./dump gtfs.zip 20270112 > port.txt
 cmp original.txt port.txt
 ```
 
+The original has to answer sets of stations as places, as the port does, which it does from
+[planarnetwork/trex#1](https://github.com/planarnetwork/trex/pull/1).
+
 Result against trex 0.1.0 over the GB rail feed of 17 December 2026: the two files are identical for each of 12, 16 and
 17 January 2027.
 

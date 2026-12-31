@@ -1,8 +1,9 @@
-import { length } from "std/array"
-import { map } from "std/iter"
+import { length, push } from "std/array"
+import { for, map } from "std/iter"
 import { expect, run, suite, test, toBe } from "std/test"
 import { TUESDAY, WEDNESDAY, byOrigin, emptyFeed, journeysOf, legsOf, platforms, queries, st, trip, walk } from "../../test/unit/util"
 import { DepartAfterQuery, plan } from "./depart-after-query"
+import { RangeQuery, plan } from "./range-query"
 
 val stopping = trip("stopping", [
   st("NRW1", 1000),
@@ -71,6 +72,64 @@ run(suite("DepartAfterQuery", [
     return [
       expect(journeysOf(query.plan(["NRW", "DIS"], ["LST"], TUESDAY, 1600)).map(legsOf)).toBe([["fast:DIS-LST"]]),
       expect(journeysOf(query.plan(["NRW"], ["LST", "DIS"], TUESDAY, 900)).map(legsOf)).toBe([["first:NRW-DIS"]])
+    ]
+  ),
+
+  test("boards a trip which calls at several origins at the last of them, however they are listed", () =>
+    val planner = queries({
+      ...emptyFeed,
+      "trips": [
+        trip("1", [
+          st("A", 1000),
+          st("B", 1100),
+          st("C", 2000)
+        ])
+      ]
+    })
+    val found: String[][][] = []
+    [["A", "B"], ["B", "A"]].for(origins =>
+      found.push(journeysOf(planner["departAfter"].plan(origins, ["C"], TUESDAY, 900)).map(legsOf))
+      found.push(journeysOf(planner["range"].plan(origins, ["C"], TUESDAY)).map(legsOf))
+    )
+    return [
+      expect(found).toBe([[["1:B-C"]], [["1:B-C"]], [["1:B-C"]], [["1:B-C"]]])
+    ]
+  ),
+
+  test("boards at the last origin rather than walk to the trip before it", () =>
+    val query = queries({
+      ...emptyFeed,
+      "trips": [
+        trip("1", [
+          st("S", 1000),
+          st("B", 1100),
+          st("C", 2000)
+        ])
+      ],
+      "transfers": byOrigin([walk("A", "S", 60)])
+    })["departAfter"]
+    return [
+      expect(journeysOf(query.plan(["A", "B"], ["C"], TUESDAY, 900)).map(legsOf)).toBe([["1:B-C"]])
+    ]
+  ),
+
+  test("walks to a station outside the origins from the nearest of them", () =>
+    val query = queries({
+      ...emptyFeed,
+      "trips": [
+        trip("1", [
+          st("S", 1000),
+          st("C", 2000)
+        ])
+      ],
+      "transfers": byOrigin([
+        walk("A", "B", 100),
+        walk("A", "S", 400),
+        walk("B", "S", 200)
+      ])
+    })["departAfter"]
+    return [
+      expect(journeysOf(query.plan(["A", "B"], ["C"], TUESDAY, 500)).map(legsOf)).toBe([["walk:B-S", "1:S-C"]])
     ]
   ),
 
