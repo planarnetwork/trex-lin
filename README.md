@@ -21,7 +21,7 @@ Additional features not in the paper implementation:
 
 ## Usage
 
-Needs Lin 2.3.0 or later. It will work with any well formed GTFS data set.
+Needs Lin 2.3.1 or later. It will work with any well formed GTFS data set.
 
 Reading the feed is [gtfs-lin](https://github.com/planarnetwork/gtfs-lin)'s job, and it is the only
 dependency. Name this package in the `dependencies` of your `lin-package.json` and run
@@ -139,14 +139,12 @@ A `trex(data)` holds the working memory of its queries, so each thread makes its
 is shared:
 
 ```lin
-import { frozen, parallel } from "std/async"
+import { parallel } from "std/async"
 import { map } from "std/iter"
-
-val shared: Date = frozen({ "year": 2027, "month": 1, "day": 12 })
 
 val answer = (data: TrexData, origin: String, destination: String): String[] =>
   val query = departAfterQuery(trex(data), journeyFactory(data))
-  val journeys = query.plan([origin], [destination], shared, 9 * 3600)
+  val journeys = query.plan([origin], [destination], date, 9 * 3600)
   return if journeys is Error then [journeys["message"]] else journeys.map(journeyToString)
 
 val both = (gtfs: GtfsData, data: TrexData): Null =>
@@ -208,8 +206,6 @@ footpaths are read, all of which is the same here.
 - The date of a query is a `std/datetime` date.
 - Threads are `std/async`'s: there is no worker module and no `createWorker`.
 - A preparation is frozen, so it cannot be written to and is never freed.
-- Where walks all the way to two destinations take as long, the one given does not depend on the order
-  the stations are listed in.
 - `loadPreparation` returns an `Error` for bytes that are not a preparation of the feed.
 - A saved preparation is not interchangeable with the original's.
 - `loadGtfs` takes a path, the bytes of a zip or a stream of them.
