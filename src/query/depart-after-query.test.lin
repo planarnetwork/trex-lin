@@ -1,0 +1,103 @@
+import { length } from "std/array"
+import { map } from "std/iter"
+import { expect, run, suite, test, toBe } from "std/test"
+import { TUESDAY, WEDNESDAY, byOrigin, emptyFeed, journeysOf, legsOf, platforms, queries, st, trip, walk } from "../../test/unit/util"
+import { DepartAfterQuery, plan } from "./depart-after-query"
+
+val stopping = trip("stopping", [
+  st("NRW1", 1000),
+  st("DIS2", 3000)
+])
+val fast = trip("fast", [
+  st("DIS1", 2000),
+  st("LST8", 2600)
+])
+val first = trip("first", [
+  st("NRW2", 1000),
+  st("DIS1", 1500)
+])
+val through = trip("through", [
+  st("NRW1", 1100),
+  st("LST8", 3600)
+])
+val feed = {
+  ...emptyFeed,
+  "stops": platforms,
+  "trips": [stopping, first, fast, through]
+}
+
+run(suite("DepartAfterQuery", [
+  test("returns the journeys no other beats on arrival and trains, between stations", () =>
+    val journeys = journeysOf(queries(feed)["departAfter"].plan(["NRW"], ["LST"], TUESDAY, 900))
+    return [
+      expect(journeys.map(legsOf)).toBe([["through:NRW-LST"], ["first:NRW-DIS", "fast:DIS-LST"]]),
+      expect(journeys.map(j => [j["departureTime"], j["arrivalTime"]])).toBe([[1100, 3600], [1000, 2600]])
+    ]
+  ),
+
+  test("returns a walk the whole way, leaving at the time asked", () =>
+    val walked = { ...feed, "transfers": byOrigin([walk("NRW1", "LST8", 500)]) }
+    val journeys = journeysOf(queries(walked)["departAfter"].plan(["NRW"], ["LST"], TUESDAY, 900))
+    return [
+      expect(journeys.map(j => [j["departureTime"], j["arrivalTime"]])).toBe([[900, 1400]]),
+      expect(journeys.map(legsOf)).toBe([["walk:NRW-LST"]])
+    ]
+  ),
+
+  test("walks to the first train and on from the last, on the clock of the journey", () =>
+    val query = queries({
+      ...emptyFeed,
+      "trips": [trip("1", [st("B", 1000), st("C", 2000)])],
+      "transfers": byOrigin([
+        walk("A", "B", 300),
+        walk("C", "D", 200)
+      ]),
+      "interchange": {
+        "A": 100,
+        "B": 60,
+        "C": 30
+      }
+    })["departAfter"]
+    val journeys = journeysOf(query.plan(["A"], ["D"], TUESDAY, 500))
+    return [
+      expect(journeys.map(legsOf)).toBe([["walk:A-B", "1:B-C", "walk:C-D"]]),
+      expect(journeys.map(j => [j["departureTime"], j["arrivalTime"]])).toBe([[700, 2200]]),
+      expect(length(journeysOf(query.plan(["A"], ["D"], TUESDAY, 600)))).toBe(0)
+    ]
+  ),
+
+  test("plans from and to any station of a set", () =>
+    val query = queries(feed)["departAfter"]
+    return [
+      expect(journeysOf(query.plan(["NRW", "DIS"], ["LST"], TUESDAY, 1600)).map(legsOf)).toBe([["fast:DIS-LST"]]),
+      expect(journeysOf(query.plan(["NRW"], ["LST", "DIS"], TUESDAY, 900)).map(legsOf)).toBe([["first:NRW-DIS"]])
+    ]
+  ),
+
+  test("returns nothing for stations the feed does not have", () =>
+    val query = queries(feed)["departAfter"]
+    return [
+      expect(length(journeysOf(query.plan(["XXX"], ["LST"], TUESDAY, 900)))).toBe(0),
+      expect(length(journeysOf(query.plan(["NRW"], ["NRW"], TUESDAY, 900)))).toBe(0)
+    ]
+  ),
+
+  test("refuses a date other than the one prepared", () =>
+    val result = queries(feed)["departAfter"].plan(["NRW"], ["LST"], WEDNESDAY, 900)
+    val message = if result is Error then result["message"] else ""
+    return [
+      expect(message).toBe("Prepared for 20260908, not 20260909: prepare that date to plan on it")
+    ]
+  ),
+
+  test("puts a train of the day before on the clock of the date", () =>
+    val night = {
+      ...emptyFeed,
+      "trips": [trip("night", [st("A", 86000), st("B", 87000), st("C", 88000)])]
+    }
+    val journeys = journeysOf(queries(night)["departAfter"].plan(["B"], ["C"], TUESDAY, 0))
+    return [
+      expect(journeys.map(j => [j["departureTime"], j["arrivalTime"]])).toBe([[600, 1600]])
+    ]
+  )
+]))

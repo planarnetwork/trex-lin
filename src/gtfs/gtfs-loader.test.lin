@@ -1,0 +1,76 @@
+import { length } from "std/array"
+import { map } from "std/iter"
+import { expect, run, suite, test, toBe, toSatisfy } from "std/test"
+import { byOrigin, emptyFeed, gtfsOf, platforms, st, trip, walk } from "../../test/unit/util"
+import { nameOf, indexOf } from "./stop-table"
+
+run(suite("toGtfsData", [
+  test("plans between the stations the platforms belong to", () =>
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "stops": platforms,
+      "trips": [trip("1", [st("NRW1", 1000), st("DIS2", 1100)])]
+    })
+    return [
+      expect(gtfs["callStations"][0].map(s => gtfs["stopTable"].nameOf(s))).toBe(["NRW", "DIS"]),
+      expect(gtfs["stations"]["NRW1"]).toBe("NRW")
+    ]
+  ),
+
+  test("leaves out the points a trip only passes", () =>
+    val passing = {
+      ...st("B", 1100),
+      "pickUp": false,
+      "dropOff": false
+    }
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "trips": [trip("1", [st("A", 1000), passing, st("C", 1200)])]
+    })
+    return [expect(gtfs["calls"][0].map(c => c["stop"])).toBe(["A", "C"])]
+  ),
+
+  test("adds the trip a passenger stays on across a coupling", () =>
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "stops": platforms,
+      "trips": [
+        trip("front", [
+          st("NRW1", 1000),
+          st("DIS2", 1100)
+        ]),
+        trip("rear", [
+          st("DIS1", 1130),
+          st("LST8", 1230)
+        ])
+      ],
+      "links": [
+        {
+          "fromTripId": "front",
+          "toTripId": "rear",
+          "fromStop": "DIS2",
+          "toStop": "DIS1"
+        }
+      ]
+    })
+    return [
+      expect(gtfs["trips"].map(t => t["tripId"])).toBe(["front", "rear", "front_rear"])
+    ]
+  ),
+
+  test("reports interchange time against the station, and none where the feed gives none", () =>
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "stops": platforms,
+      "trips": [trip("1", [st("NRW1", 1000), st("DIS2", 1100)])],
+      "interchange": { "NRW1": 300 },
+      "transfers": byOrigin([walk("NRW1", "LST8", 600)])
+    })
+    val at = (code: String): Int32 => gtfs["interchange"][gtfs["stopTable"].indexOf(code)]
+    return [
+      expect(at("NRW")).toBe(300),
+      expect(at("DIS")).toBe(0),
+      expect(gtfs["stopTable"].indexOf("LST")).toSatisfy(index => index >= 0)
+    ]
+  )
+]))

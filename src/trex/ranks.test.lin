@@ -1,0 +1,26 @@
+import { length } from "std/array"
+import { filter, map, range } from "std/iter"
+import { expect, run, suite, test, toBe, toSatisfy } from "std/test"
+import { randomFeed } from "../../test/unit/random"
+import { gtfsOf, prepared } from "../../test/unit/util"
+
+val data = prepared(gtfsOf(randomFeed(4, 40, 600)), { "levels": 3 })
+val byLevel = data["overlays"]["byLevel"]
+val counts = byLevel.map(transfers => length(transfers["to"]) / 2)
+val rank = data["rank"]
+
+// The number of transfers ranked `level` or higher.
+val ranked = (level: Int32): Int32 => length(rank.filter(r => r >= level))
+
+run(suite("rankTransfers", [
+  test("follows on each level the transfers of its rank or more", () => [
+    expect(length(byLevel)).toBe(4),
+    expect(length(rank)).toBe(counts[0]),
+    expect(counts).toBe(range(0, 4).map(level => ranked(level)))
+  ]),
+
+  test("leaves fewer to follow the higher the level", () => [
+    expect(counts[1]).toSatisfy(count => count < counts[0]),
+    expect(counts[3]).toSatisfy(count => count < counts[1])
+  ])
+]))

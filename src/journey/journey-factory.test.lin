@@ -1,0 +1,34 @@
+import { length } from "std/array"
+import { map } from "std/iter"
+import { expect, run, suite, test, toBe } from "std/test"
+import { byOrigin, emptyFeed, gtfsOf, legsOf, platforms, prepared, st, trip, walk } from "../../test/unit/util"
+import { buildWalks, walkBetween } from "../trex/footpaths"
+import { getJourney, journeyFactory } from "./journey-factory"
+
+val gtfs = gtfsOf({
+  ...emptyFeed,
+  "stops": platforms,
+  "trips": [trip("1", [st("DIS1", 1000), st("LST8", 2000)])],
+  "transfers": byOrigin([walk("NRW1", "DIS1", 300)])
+})
+
+val factory = journeyFactory(prepared(gtfs, { "levels": 0 }))
+val walks = buildWalks(gtfs)
+val toDis = walks.walkBetween(gtfs["stopTable"]["indexes"]["NRW"] ?? -1, gtfs["stopTable"]["indexes"]["DIS"] ?? -1) ?? -1
+
+run(suite("getJourney", [
+  test("gives a walk as the footpaths it takes, and a ride with the feed's stop times", () =>
+    val journey = getJourney(factory, [{ "walk": toDis }, { "board": 0, "alight": 1 }], 500)
+    return [
+      expect(legsOf(journey)).toBe(["walk:NRW-DIS", "1:DIS-LST"]),
+      expect([journey["departureTime"], journey["arrivalTime"]]).toBe([700, 2000])
+    ]
+  ),
+
+  test("leaves a walk all the way at the time asked for", () =>
+    val journey = getJourney(factory, [{ "walk": toDis }], 500)
+    return [
+      expect([journey["departureTime"], journey["arrivalTime"]]).toBe([500, 800])
+    ]
+  )
+]))

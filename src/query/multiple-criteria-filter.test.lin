@@ -1,0 +1,25 @@
+import { map, range } from "std/iter"
+import { expect, run, suite, test, toBe } from "std/test"
+import { Journey, AnyLeg } from "../journey/journey"
+import { walk } from "../../test/unit/util"
+import { multipleCriteriaFilter } from "./multiple-criteria-filter"
+
+val journey = (departureTime: Int32, arrivalTime: Int32, legs: Int32): Journey => {
+  "origin": "A",
+  "destination": "B",
+  "departureTime": departureTime,
+  "arrivalTime": arrivalTime,
+  "legs": range(0, legs).map((_): AnyLeg => walk("A", "B", 0))
+}
+
+run(suite("multipleCriteriaFilter", [
+  test("removes a journey that a later departure beats on arrival and legs", () =>
+    val beaten = journey(100, 300, 2)
+    val better = journey(200, 300, 2)
+    val fewerLegs = journey(150, 400, 1)
+    val filter = multipleCriteriaFilter()
+    return [
+      expect(filter["apply"]([beaten, better, fewerLegs])).toBe([fewerLegs, better])
+    ]
+  )
+]))

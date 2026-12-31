@@ -1,0 +1,57 @@
+import { length } from "std/array"
+import { map, range } from "std/iter"
+import { expect, run, suite, test, toBe } from "std/test"
+import { newService } from "../../lin_modules/gtfs-lin/src/service"
+import { TUESDAY, allDays, emptyFeed, journeysOf, legsOf, queries, st, trip } from "../../test/unit/util"
+import { DepartAfterQuery, plan } from "./depart-after-query"
+import { RangeQuery, plan } from "./range-query"
+
+val trips = [
+  trip("early", [
+    st("A", 1000),
+    st("B", 2000)
+  ]),
+  trip("overtaken", [
+    st("A", 1500),
+    st("B", 4000)
+  ]),
+  trip("late", [
+    st("A", 1600),
+    st("B", 2600)
+  ]),
+  trip(
+    "tomorrow",
+    [
+      st("A", 90000),
+      st("B", 91000)
+    ],
+    newService(20260908, 20260908, allDays, {})
+  )
+]
+
+// A change at every station, so that the last journey takes more trips than a query starts with
+// columns for.
+val chain = range(0, 40).map(s => trip("${s}", [st("S${s}", 1000 + 200 * s), st("S${s + 1}", 1100 + 200 * s)]))
+
+run(suite("RangeQuery", [
+  test("returns every journey leaving in the window that no later one beats, earliest first", () =>
+    val window = queries({ ...emptyFeed, "trips": trips })["range"]
+    return [
+      expect(journeysOf(window.plan(["A"], ["B"], TUESDAY)).map(legsOf)).toBe([["early:A-B"], ["late:A-B"]]),
+      expect(length(journeysOf(window.plan(["A"], ["B"], TUESDAY, 1200, 1550)))).toBe(0),
+      expect(journeysOf(window.plan(["A"], ["B"], TUESDAY, 1200, 1700)).map(legsOf)).toBe([["late:A-B"]])
+    ]
+  ),
+
+  test("follows as many changes as a journey takes", () =>
+    val plain = queries({ ...emptyFeed, "trips": chain }, { "levels": 0 })
+    val ranked = queries({ ...emptyFeed, "trips": chain })
+    val legs = (journeys: String[][]): Int32[] => journeys.map(j => length(j))
+    return [
+      expect(legs(journeysOf(plain["departAfter"].plan(["S0"], ["S40"], TUESDAY, 0)).map(legsOf))).toBe([40]),
+      expect(legs(journeysOf(ranked["departAfter"].plan(["S0"], ["S40"], TUESDAY, 0)).map(legsOf))).toBe([40]),
+      expect(legs(journeysOf(ranked["range"].plan(["S0"], ["S40"], TUESDAY)).map(legsOf))).toBe([40]),
+      expect(legs(journeysOf(ranked["departAfter"].plan(["S0"], ["S3"], TUESDAY, 0)).map(legsOf))).toBe([3])
+    ]
+  )
+]))

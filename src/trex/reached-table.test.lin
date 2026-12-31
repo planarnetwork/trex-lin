@@ -1,0 +1,32 @@
+import { expect, run, suite, test, toBe } from "std/test"
+import { toInt32 } from "std/number"
+import { COLUMNS, ReachedTable, clear, mark, reachedTable, widen } from "./reached-table"
+
+val at = (table: ReachedTable, trip: Int32, trips: Int32): Int32 => toInt32(table["positions"][trip * table["columns"] + trips])
+
+run(suite("reachedTable", [
+  test("marks a trip and the later trips of its line, for as many trips and more", () =>
+    val table = reachedTable(3)
+    mark(table, 1, 3, 4, 2)
+    return [
+      expect([at(table, 0, 2), at(table, 1, 1), at(table, 1, 2), at(table, 2, 15)]).toBe([65535, 65535, 4, 4])
+    ]
+  ),
+
+  test("keeps what is marked when widened, and forgets it when cleared", () =>
+    val table = reachedTable(2)
+    mark(table, 1, 2, 7, 3)
+    widen(table)
+    val widened = [
+      at(table, 0, COLUMNS),
+      at(table, 1, 2),
+      at(table, 1, 3),
+      at(table, 1, 2 * COLUMNS - 1)
+    ]
+    clear(table)
+    return [
+      expect(widened).toBe([65535, 65535, 7, 7]),
+      expect([table["columns"], at(table, 1, 3)]).toBe([COLUMNS, 65535])
+    ]
+  )
+]))

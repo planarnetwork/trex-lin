@@ -1,0 +1,79 @@
+import { length } from "std/array"
+import { async, await, parallel } from "std/async"
+import { map } from "std/iter"
+import { expect, run, suite, test, toBe, toSatisfy } from "std/test"
+import { randomFeed } from "../../test/unit/random"
+import { TUESDAY, fail, gtfsOf, journeysOf, legsOf, prepared } from "../../test/unit/util"
+import { journeyFactory } from "../journey/journey-factory"
+import { DepartAfterQuery, departAfterQuery, plan } from "../query/depart-after-query"
+import { trex } from "../query/trex"
+import { TrexData, loadPreparation, prepare, savePreparation } from "./preparation"
+
+val gtfs = gtfsOf(randomFeed(2, 40, 600))
+
+val saved = (data: TrexData): UInt8[] =>
+  val bytes = savePreparation(data)
+  if bytes is Error then
+    val stop = fail(bytes["message"])
+    return []
+
+  return bytes
+
+val messageOf = (result: TrexData | Error): String => if result is Error then result["message"] else ""
+
+val planned = (data: TrexData): String[][] =>
+  val query = departAfterQuery(trex(data), journeyFactory(data))
+  return journeysOf(query.plan(["S1"], ["S7"], TUESDAY, 20000)).map(legsOf)
+
+val overwrite = (data: TrexData): Int32 =>
+  data["rank"][0] = 9u8
+  return 0
+
+run(suite("prepare", [
+  test("gives the same result on threads as on one", () =>
+    val single = prepared(gtfs)
+    val threaded = prepared(gtfs, { "threads": 3 })
+    return [expect(saved(threaded)).toBe(saved(single))]
+  ),
+
+  test("loads what it saved", () =>
+    val data = prepared(gtfs, { "levels": 3 })
+    val loaded = loadPreparation(gtfs, saved(data))
+    if loaded is Error then
+      return [expect(loaded["message"]).toBe("")]
+
+    return [
+      expect(loaded["date"]).toBe(20260908),
+      expect(loaded["overlays"]).toBe(data["overlays"]),
+      expect(planned(loaded)).toBe(planned(data))
+    ]
+  ),
+
+  test("refuses to load against another feed", () =>
+    val bytes = saved(prepared(gtfs))
+    val other = gtfsOf(randomFeed(3, 40, 600))
+    return [
+      expect(messageOf(loadPreparation(other, bytes))).toBe("This preparation was made from a different feed")
+    ]
+  ),
+
+  test("refuses bytes which are no preparation", () => [
+    expect(messageOf(loadPreparation(gtfs, [1u8, 2u8, 3u8]))).toBe("This is not a saved preparation")
+  ]),
+
+  test("refuses a number of levels it cannot make", () => [
+    expect(messageOf(prepare(gtfs, TUESDAY, { "levels": 17 }))).toBe("levels is a whole number from 0 to 16, not 17")
+  ]),
+
+  test("is shared between threads, and cannot be written to", () =>
+    val data = prepared(gtfs)
+    val answers = parallel([() => planned(data), () => planned(data)])
+    val written = await(async(() => overwrite(data)))
+    return [
+      expect(answers).toBe([planned(data), planned(data)]),
+      expect(length(planned(data))).toSatisfy(found => found > 0),
+      expect(written is Error).toBe(true),
+      expect(data["rank"][0]).toSatisfy(rank => rank != 9u8)
+    ]
+  )
+]))

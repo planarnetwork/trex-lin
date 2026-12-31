@@ -1,0 +1,18 @@
+import { expect, run, suite, test, toBe } from "std/test"
+import { connect, flowNetwork, maximumFlow, notSinkSide, sourceSide } from "./flow"
+
+run(suite("maximumFlow", [
+  test("saturates the narrowest edges, and gives the cut on either side of them", () =>
+    // two paths from 0 to 3, each with one edge of capacity 1
+    val net = flowNetwork(4)
+    connect(net, 0, 1, 5, 0)
+    connect(net, 1, 3, 1, 0)
+    connect(net, 0, 2, 1, 0)
+    connect(net, 2, 3, 5, 0)
+    return [
+      expect(maximumFlow(net, 0, 3)).toBe(2),
+      expect(sourceSide(net, 0)).toBe([true, true, false, false]),
+      expect(notSinkSide(net, 3)).toBe([true, true, false, false])
+    ]
+  )
+]))

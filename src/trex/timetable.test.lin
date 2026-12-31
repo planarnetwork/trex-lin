@@ -1,0 +1,77 @@
+import { map } from "std/iter"
+import { expect, run, suite, test, toBe } from "std/test"
+import { newService } from "../../lin_modules/gtfs-lin/src/service"
+import { GtfsData } from "../gtfs/gtfs-loader"
+import { allDays, emptyFeed, fail, gtfsOf, st, trip } from "../../test/unit/util"
+import { DAY, Timetable, buildTimetable } from "./timetable"
+
+val timetableOf = (gtfs: GtfsData, previousDay: Boolean): Timetable =>
+  val timetable = buildTimetable(gtfs, 20260908, previousDay)
+  if timetable is Error then
+    val stop = fail(timetable["message"])
+    return timetableOf(gtfs, previousDay)
+
+  return timetable
+
+val monday = newService(20260907, 20260907, allDays, {})
+
+run(suite("buildTimetable", [
+  test("keeps trips that overtake on lines of their own", () =>
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "trips": [
+        trip("slow", [
+          st("A", 1000),
+          st("B", 3000)
+        ]),
+        trip("fast", [
+          st("A", 1100),
+          st("B", 2000)
+        ]),
+        trip("later", [
+          st("A", 1200),
+          st("B", 3100)
+        ])
+      ]
+    })
+    return [expect(timetableOf(gtfs, true)["lines"]).toBe(2)]
+  ),
+
+  test("has the trips of the date, and those of the day before still running after midnight", () =>
+    val gtfs = gtfsOf({
+      ...emptyFeed,
+      "trips": [
+        trip(
+          "over",
+          [
+            st("A", DAY - 600),
+            st("B", DAY + 600)
+          ],
+          monday
+        ),
+        trip(
+          "done",
+          [
+            st("A", 1000),
+            st("B", 2000)
+          ],
+          monday
+        ),
+        trip(
+          "today",
+          [
+            st("A", 1000),
+            st("B", 2000)
+          ],
+          newService(20260908, 20260908, allDays, {})
+        )
+      ]
+    })
+    val timetable = timetableOf(gtfs, true)
+    return [
+      expect(timetable["tripSource"].map(source => gtfs["trips"][source]["tripId"])).toBe(["over", "today"]),
+      expect(timetable["eventDeparture"][0]).toBe(-600),
+      expect(timetableOf(gtfs, false)["trips"]).toBe(1)
+    ]
+  )
+]))

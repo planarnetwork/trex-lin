@@ -1,0 +1,175 @@
+import { push } from "std/array"
+import { frozen } from "std/async"
+import { Date } from "std/datetime"
+import { for, map } from "std/iter"
+import { StopID, Stop, StopTime, Time, Transfer, Trip, NO_END_TIME } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { GTFSFeed } from "../../lin_modules/gtfs-lin/src/gtfs-loader"
+import { ServiceCalendar, newService } from "../../lin_modules/gtfs-lin/src/service"
+import { GtfsData, toGtfsData } from "../../src/gtfs/gtfs-loader"
+import { Journey } from "../../src/journey/journey"
+import { journeyFactory } from "../../src/journey/journey-factory"
+import { DepartAfterQuery, departAfterQuery } from "../../src/query/depart-after-query"
+import { RangeQuery, rangeQuery } from "../../src/query/range-query"
+import { trex } from "../../src/query/trex"
+import { PrepareOptions, TrexData, prepare } from "../../src/trex/preparation"
+
+export val allDays = [
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true
+]
+
+export val everyDay = newService(20190101, 20991231, allDays, {})
+
+export val TUESDAY: Date = frozen({
+  "year": 2026,
+  "month": 9,
+  "day": 8
+})
+
+export val WEDNESDAY: Date = frozen({
+  "year": 2026,
+  "month": 9,
+  "day": 9
+})
+
+// A call at a stop, arriving and departing at the same time.
+export val st = (stop: StopID, time: Time): StopTime =>
+  {
+    "stop": stop,
+    "pickUp": true,
+    "dropOff": true,
+    "departureTime": time,
+    "arrivalTime": time
+  }
+
+// A trip with the given calls, running every day unless given a calendar.
+export val trip = (tripId: String, stopTimes: StopTime[], service: ServiceCalendar = everyDay): Trip =>
+  {
+    "tripId": tripId,
+    "serviceId": tripId,
+    "service": service,
+    "stopTimes": stopTimes
+  }
+
+// A footpath, available all day.
+export val walk = (origin: StopID, destination: StopID, duration: Time): Transfer =>
+  {
+    "origin": origin,
+    "destination": destination,
+    "duration": duration,
+    "startTime": 0,
+    "endTime": NO_END_TIME
+  }
+
+// The footpaths indexed by the stop they leave from, as the loader gives them.
+export val byOrigin = (transfers: Transfer[]): { StopID: Transfer[] } =>
+  val index: { StopID: Transfer[] } = {}
+
+  transfers.for(transfer =>
+    index[transfer["origin"]] = index[transfer["origin"]] ?? []
+    index[transfer["origin"]].push(transfer)
+  )
+
+  return index
+
+// A feed of nothing, for a spec to fill in. A stop the feed has no entry for is a station of its own,
+// so a spec that is not about platforms can name its stations directly.
+export val emptyFeed: GTFSFeed = {
+  "trips": [],
+  "transfers": {},
+  "links": [],
+  "interchange": {},
+  "stops": {},
+  "routes": {},
+  "agencies": {},
+  "areas": {},
+  "shapes": {},
+  "feedInfo": null
+}
+
+export val station = (id: StopID, latitude: Float64 = 0.0, longitude: Float64 = 0.0): Stop =>
+  {
+    "id": id,
+    "code": id,
+    "latitude": latitude,
+    "longitude": longitude,
+    "locationType": 1
+  }
+
+export val platform = (id: StopID, parentStation: StopID, latitude: Float64 = 0.0, longitude: Float64 = 0.0): Stop =>
+  {
+    "id": id,
+    "latitude": latitude,
+    "longitude": longitude,
+    "locationType": 0,
+    "parentStation": parentStation
+  }
+
+export val platforms: { StopID: Stop } = {
+  "NRW": station("NRW"),
+  "NRW1": platform("NRW1", "NRW"),
+  "NRW2": platform("NRW2", "NRW"),
+  "DIS": station("DIS"),
+  "DIS1": platform("DIS1", "DIS"),
+  "DIS2": platform("DIS2", "DIS"),
+  "LST": station("LST"),
+  "LST8": platform("LST8", "LST")
+}
+
+// Faults, as a spec that asks for something the feed does not have cannot go on.
+export val fail = (message: String): Int32 =>
+  val none: Int32[] = []
+  return none[0]
+
+export val gtfsOf = (feed: GTFSFeed): GtfsData =>
+  val gtfs = toGtfsData(feed)
+
+  if gtfs is Error then
+    val stop = fail(gtfs["message"])
+    return gtfsOf(emptyFeed)
+
+  return gtfs
+
+export val prepared = (gtfs: GtfsData, options: PrepareOptions = {}, date: Date = TUESDAY): TrexData =>
+  val data = prepare(gtfs, date, options)
+
+  if data is Error then
+    val stop = fail(data["message"])
+    return prepared(gtfs)
+
+  return data
+
+export type Queries = { "data": TrexData, "departAfter": DepartAfterQuery, "range": RangeQuery }
+
+// The queries a caller would wire together over a feed, prepared for TUESDAY.
+export val queries = (feed: GTFSFeed, options: PrepareOptions = {}): Queries =>
+  val data = prepared(gtfsOf(feed), options)
+  val planner = trex(data)
+  val factory = journeyFactory(data)
+
+  return {
+    "data": data,
+    "departAfter": departAfterQuery(planner, factory),
+    "range": rangeQuery(planner, factory)
+  }
+
+// The journeys of a query, which a spec does not expect to fail.
+export val journeysOf = (result: Journey[] | Error): Journey[] =>
+  if result is Error then
+    val stop = fail(result["message"])
+    return []
+
+  return result
+
+// Each leg as the trip it was taken on and the stations it ran between, or a walk.
+export val legsOf = (journey: Journey): String[] =>
+  journey["legs"].map(leg =>
+    match leg
+      has { "trip": ridden } => "${ridden["tripId"]}:${leg["origin"]}-${leg["destination"]}"
+      else => "walk:${leg["origin"]}-${leg["destination"]}"
+  )

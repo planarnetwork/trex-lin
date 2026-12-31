@@ -1,0 +1,23 @@
+import { length, max, unique } from "std/array"
+import { every, range } from "std/iter"
+import { expect, run, suite, test, toBe, toSatisfy } from "std/test"
+import { randomFeed } from "../../test/unit/random"
+import { gtfsOf, prepared } from "../../test/unit/util"
+import { partition } from "./partition"
+
+val gtfs = gtfsOf(randomFeed(1))
+val timetable = prepared(gtfs, { "levels": 0 })["timetable"]
+val cell = partition(timetable, gtfs["positions"], 3, 25)
+
+run(suite("partition", [
+  test("splits the stations into no more cells than the levels allow", () => [
+    expect(length(cell.unique())).toSatisfy(cells => cells > 2),
+    expect(cell.max()).toSatisfy(highest => highest < 8)
+  ]),
+
+  test("keeps stations joined by a walk together", () =>
+    val walks = timetable["walks"]
+    val together = range(0, length(walks["walkTo"])).every(w => cell[walks["walkFrom"][w]] == cell[walks["walkTo"][w]])
+    return [expect(together).toBe(true)]
+  )
+]))

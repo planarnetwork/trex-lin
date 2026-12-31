@@ -1,0 +1,104 @@
+// Feeds with what makes planning awkward: platforms, interchange times, footpaths which lead on from
+// each other, trips which overtake, calls which only set down or pick up, trips which carry on as
+// another and trips running past midnight.
+
+import { length, push } from "std/array"
+import { find, flatMap, for, map, range, some, while } from "std/iter"
+import { toFloat64, toInt32 } from "std/number"
+import { Stop, StopID, StopTime, Transfer, Trip, TripLink, Time } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { GTFSFeed } from "../../lin_modules/gtfs-lin/src/gtfs-loader"
+import { byOrigin, emptyFeed, platform, station, st, trip, walk } from "./util"
+
+// A generator of the same numbers every run.
+export val random = (seed: Int32): (Int32) => Int32 =>
+  var state: Int64 = seed
+
+  return (below: Int32): Int32 =>
+    state = state * 48271 % 2147483647
+    return toInt32(state % below)
+
+export val randomFeed = (seed: Int32, stations: Int32 = 30, trips: Int32 = 220): GTFSFeed =>
+  val next = random(seed)
+  val stops: { StopID: Stop } = {}
+  val interchange: { StopID: Time } = {}
+  val name = (s: Int32): StopID => "S${s}"
+
+  range(0, stations).for(s =>
+    val latitude = 51.0 + next(1000) / 500.0
+    val longitude = next(1000) / 400.0 - 2.0
+    stops[name(s)] = station(name(s), latitude, longitude)
+    stops["${name(s)}_1"] = platform("${name(s)}_1", name(s), latitude, longitude)
+    interchange[name(s)] = 60 * (1 + next(8))
+  )
+
+  val footpaths: Transfer[] = []
+
+  range(0, stations / 3).for(_ =>
+    val from = next(stations)
+    val to = next(stations)
+    if from != to then
+      val duration = 60 * (2 + next(15))
+      footpaths.push(walk(name(from), name(to), duration))
+      footpaths.push(walk(name(to), name(from), duration))
+  )
+
+  val routes = range(0, stations / 2).map(_ =>
+    val route: Int32[] = [next(stations)]
+    val size = 3 + next(5)
+    while(() =>
+      if length(route) >= size then
+        return false
+
+      val s = next(stations)
+      if !route.some(other => other == s) then
+        route.push(s)
+      return true
+    )
+    return route
+  )
+
+  val all = range(0, trips).map(t =>
+    val route = routes[next(length(routes))]
+    var time = 4 * 3600 + 60 * next(22 * 60)
+    val calls = route.map((s, i) =>
+      val arrivalTime = time
+      val departureTime = arrivalTime + 60 * next(3)
+      time = departureTime + 60 * (4 + next(30))
+      val call = st(if next(2) == 0 then name(s) else "${name(s)}_1", departureTime)
+      val restricted = if i > 0 && i < length(route) - 1 then next(12) else 9
+      return {
+        ...call,
+        "arrivalTime": arrivalTime,
+        "pickUp": restricted != 0,
+        "dropOff": restricted != 1
+      }
+    )
+    return trip("T${t}", calls)
+  )
+
+  // trips which start where another ends carry on from it
+  val links: TripLink[] = []
+
+  all.for(from =>
+    val calls = from["stopTimes"]
+    val end = calls[length(calls) - 1]
+    val to = all.find(t =>
+      t["stopTimes"][0]["stop"] == end["stop"] && t["stopTimes"][0]["departureTime"] >= end["arrivalTime"] && t["stopTimes"][0]["departureTime"] <= end["arrivalTime"] + 900
+    )
+    if to != null && length(links) < 10 then
+      links.push({
+        "fromTripId": from["tripId"],
+        "toTripId": to["tripId"],
+        "fromStop": end["stop"],
+        "toStop": end["stop"]
+      })
+  )
+
+  return {
+    ...emptyFeed,
+    "trips": all,
+    "stops": stops,
+    "interchange": interchange,
+    "links": links,
+    "transfers": byOrigin(footpaths)
+  }

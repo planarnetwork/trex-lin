@@ -1,0 +1,152 @@
+import { length, push } from "std/array"
+import { filter, for, map, range as iterRange, some } from "std/iter"
+import { expect, run, suite, test, toBe, toSatisfy } from "std/test"
+import { StopID } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { random, randomFeed } from "../../test/unit/random"
+import { Queries, TUESDAY, journeysOf, queries } from "../../test/unit/util"
+import { problemWith } from "../../test/unit/valid"
+import { indexOf } from "../gtfs/stop-table"
+import { Result } from "../journey/connection"
+import { Journey, isTransfer } from "../journey/journey"
+import { DepartAfterQuery, plan } from "../query/depart-after-query"
+import { RangeQuery, plan } from "../query/range-query"
+import { TrexAlgorithm, departAfter, range, trexAlgorithm } from "./trex-algorithm"
+
+val HOUR: Int32 = 3600
+
+type Sample = { "trex": Queries, "tripBased": Queries, "origins": Int32[], "destinations": Int32[], "time": Int32 }
+
+// Queries over random feeds, prepared with T-REX and as plain Trip-Based routing.
+val samples = (feeds: Int32, each: Int32, visit: (Sample) => Null): Null =>
+  iterRange(1, feeds + 1).for(seed =>
+    val feed = randomFeed(seed, 40, 320)
+    val ranked = queries(feed, { "levels": 4 })
+    val plain = queries(feed, { "levels": 0 })
+    val next = random(seed + 500)
+
+    iterRange(0, each).for(_ =>
+      val origins = [next(40), next(40)].filter((_, i) => i == 0 || next(2) == 0)
+      val destinations = [
+        next(40),
+        next(40),
+        next(40)
+      ]
+        .filter((_, i) => i == 0 || next(3) == 0)
+        .filter(s => !origins.some(o => o == s))
+      if length(destinations) > 0 then
+        visit({
+          "trex": ranked,
+          "tripBased": plain,
+          "origins": origins,
+          "destinations": destinations,
+          "time": 4 * HOUR + next(18 * HOUR)
+        })
+    )
+  )
+
+val stationsOf = (planner: Queries, stations: Int32[]): Int32[] =>
+  val stops = planner["data"]["gtfs"]["stopTable"]
+  return stations.map(s => stops.indexOf("S${s}")).filter(s => s >= 0)
+
+val algorithmOf = (planner: Queries): TrexAlgorithm =>
+  trexAlgorithm(planner["data"]["timetable"], planner["data"]["overlays"])
+
+val times = (results: Result[]): Int32[][] => results.map(r => [r["departure"], r["arrival"], r["trips"]])
+
+run(suite("TrexAlgorithm", [
+  test("finds the arrivals of Trip-Based routing", () =>
+    var found = 0
+    val differences: Int32[][][] = []
+    samples(10, 100, sample =>
+      val from = stationsOf(sample["trex"], sample["origins"])
+      val to = stationsOf(sample["trex"], sample["destinations"])
+      val expected = times(algorithmOf(sample["tripBased"]).departAfter(from, to, sample["time"]))
+      val actual = times(algorithmOf(sample["trex"]).departAfter(from, to, sample["time"]))
+      if actual != expected then
+        differences.push(actual)
+      found = found + length(expected)
+    )
+    return [
+      expect(length(differences)).toBe(0),
+      expect(found).toSatisfy(n => n > 500)
+    ]
+  ),
+
+  test("finds over a window what it finds at each time in it", () =>
+    var found = 0
+    var wrong = 0
+    samples(6, 30, sample =>
+      val from = stationsOf(sample["trex"], sample["origins"])
+      val to = stationsOf(sample["trex"], sample["destinations"])
+      val time = sample["time"]
+      val end = time + 3 * HOUR
+      val single = algorithmOf(sample["tripBased"])
+      val window = algorithmOf(sample["trex"]).range(from, to, time, end)
+      found = found + length(window)
+
+      if times(window) != times(algorithmOf(sample["tripBased"]).range(from, to, time, end)) then
+        wrong = wrong + 1
+
+      window.for(journey =>
+        val covers = single
+          .departAfter(from, to, journey["departure"])
+          .some(
+            r => r["arrival"] <= journey["arrival"] && r["trips"] <= journey["trips"]
+          )
+        if !covers then
+          wrong = wrong + 1
+      )
+
+      val after = single.departAfter(from, to, end + 1)
+      iterRange(0, 3 * HOUR / 1000 + 1).for(step =>
+        val t = time + step * 1000
+        single
+          .departAfter(from, to, t)
+          .for(result =>
+            val beats = (r: Result): Boolean => r["arrival"] <= result["arrival"] && r["trips"] <= result["trips"]
+            // walking there bounds every later journey, and one leaving after the window is not listed
+            val covered = result["trips"] == 0 || window.some(r => r["departure"] >= t && beats(r)) || after.some(beats)
+            if !covered then
+              wrong = wrong + 1
+          )
+      )
+    )
+    return [
+      expect(wrong).toBe(0),
+      expect(found).toSatisfy(n => n > 300)
+    ]
+  ),
+
+  test("returns journeys which can be made", () =>
+    var walks = 0
+    val problems: String[] = []
+    samples(8, 60, sample =>
+      val gtfs = sample["trex"]["data"]["gtfs"]
+      val interchangeAt = (code: StopID): Int32 => gtfs["interchange"][gtfs["stopTable"].indexOf(code)]
+      val codes = (stations: Int32[]): String[] => stations.map(s => "S${s}")
+      val origins = codes(sample["origins"])
+      val destinations = codes(sample["destinations"])
+      val time = sample["time"]
+      val check = (journeys: Journey[]): Null =>
+        journeys.for(journey =>
+          val problem = problemWith(journey, time, interchangeAt)
+          if problem != null then
+            problems.push(problem)
+          if !origins.some(o => o == journey["origin"]) || !destinations.some(d => d == journey["destination"]) then
+            problems.push("between the wrong stations")
+          walks = walks + length(journey["legs"].filter(isTransfer))
+        )
+
+      check(
+        journeysOf(sample["trex"]["departAfter"].plan(origins, destinations, TUESDAY, time))
+      )
+      check(journeysOf(
+        sample["trex"]["range"].plan(origins, destinations, TUESDAY, time, time + 2 * HOUR)
+      ))
+    )
+    return [
+      expect(problems).toBe([]),
+      expect(walks).toSatisfy(n => n > 100)
+    ]
+  )
+]))

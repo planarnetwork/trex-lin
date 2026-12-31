@@ -1,0 +1,91 @@
+import { push } from "std/array"
+import { for, range } from "std/iter"
+import { expect, run, suite, test, toBe } from "std/test"
+import { StopID, Time, Trip } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { emptyFeed, gtfsOf, prepared, st, trip } from "../../test/unit/util"
+import { nameOf } from "../gtfs/stop-table"
+
+// Each transfer as the trip and station left, and the trip boarded.
+val transfersOf = (trips: Trip[], interchange: { StopID: Time } = {}): String[] =>
+  val data = prepared(
+    gtfsOf({
+      ...emptyFeed,
+      "trips": trips,
+      "interchange": interchange
+    }),
+    { "levels": 0 }
+  )
+  val gtfs = data["gtfs"]
+  val timetable = data["timetable"]
+  val transfers = data["overlays"]["byLevel"][0]
+  val id = (t: Int32): String => gtfs["trips"][timetable["tripSource"][t]]["tripId"]
+  val found: String[] = []
+
+  range(0, timetable["events"]).for(e =>
+    range(transfers["start"][e], transfers["start"][e + 1]).for(x =>
+      val station = gtfs["stopTable"].nameOf(timetable["eventStation"][e])
+      found.push("${id(timetable["eventTrip"][e])}@${station}>${id(transfers["to"][2 * x])}")
+    )
+  )
+
+  return found
+
+val first = trip("first", [
+  st("A", 1000),
+  st("B", 2000)
+])
+
+run(suite("transfersOfTrips", [
+  test("leaves the interchange time to change", () =>
+    val tight = trip("tight", [
+      st("B", 2100),
+      st("C", 3000)
+    ])
+    val later = trip("later", [
+      st("B", 2300),
+      st("D", 3000)
+    ])
+    return [
+      expect(transfersOf([first, tight, later], { "B": 200 })).toBe(["first@B>later"])
+    ]
+  ),
+
+  test("changes to the first trip of a line that can be caught, and no later one", () =>
+    val next = trip("next", [
+      st("B", 2100),
+      st("C", 3000)
+    ])
+    val after = trip("after", [
+      st("B", 2200),
+      st("C", 3100)
+    ])
+    return [expect(transfersOf([first, next, after])).toBe(["first@B>next"])]
+  ),
+
+  test("changes where the train was, not after riding out and coming straight back", () =>
+    val out = trip("out", [
+      st("A", 1000),
+      st("B", 2000),
+      st("C", 3000)
+    ])
+    val back = trip("back", [
+      st("C", 3100),
+      st("B", 4000),
+      st("D", 5000)
+    ])
+    return [expect(transfersOf([out, back])).toBe(["out@B>back"])]
+  ),
+
+  test("leaves out a change that reaches nowhere sooner", () =>
+    val through = trip("through", [
+      st("A", 1000),
+      st("B", 2000),
+      st("C", 3000)
+    ])
+    val slower = trip("slower", [
+      st("B", 2100),
+      st("C", 3500)
+    ])
+    return [expect(transfersOf([through, slower])).toBe([])]
+  )
+]))

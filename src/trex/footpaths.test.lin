@@ -1,0 +1,43 @@
+import { map } from "std/iter"
+import { expect, run, suite, test, toBe, toBeNull } from "std/test"
+import { byOrigin, emptyFeed, gtfsOf, walk } from "../../test/unit/util"
+import { indexOf } from "../gtfs/stop-table"
+import { buildWalks, footpathsOf, walkBetween } from "./footpaths"
+
+val gtfs = gtfsOf({
+  ...emptyFeed,
+  "transfers": byOrigin([
+    walk("A", "B", 100),
+    walk("B", "C", 100),
+    walk("A", "C", 1000),
+    walk("C", "A", 50)
+  ]),
+  "interchange": {
+    "A": 10,
+    "B": 20,
+    "C": 30
+  }
+})
+
+val walks = buildWalks(gtfs)
+
+val between = (from: String, to: String): Int32 | Null =>
+  walks.walkBetween(gtfs["stopTable"].indexOf(from), gtfs["stopTable"].indexOf(to))
+
+val durationOf = (found: Int32 | Null): Int32 | Null =>
+  if found == null then null else walks["walkDuration"][found]
+
+run(suite("buildWalks", [
+  test("joins footpaths where that is shorter, charging the interchange time of each station left", () =>
+    val walked = between("A", "C") ?? 0
+    return [
+      expect(durationOf(between("A", "C"))).toBe(10 + 100 + 20 + 100),
+      expect(footpathsOf(walks, walked, gtfs).map(f => gtfs["transfers"][f]["destination"])).toBe(["B", "C"])
+    ]
+  ),
+
+  test("joins footpaths into walks no single row gives", () => [
+    expect(durationOf(between("C", "B"))).toBe(30 + 50 + 10 + 100),
+    expect(between("A", "A")).toBeNull()
+  ])
+]))

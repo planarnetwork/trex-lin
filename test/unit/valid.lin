@@ -1,0 +1,38 @@
+import { length } from "std/array"
+import { for } from "std/iter"
+import { StopID, Time } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { AnyLeg, Journey, Transfer } from "../../src/journey/journey"
+
+val walked = (leg: AnyLeg): Time => if leg is Transfer then leg["duration"] else 0
+
+// What is wrong with a journey asked for from `time`, or null: its legs must join up, each train be
+// boarded and left where it may be, and each change leave the time it takes.
+export val problemWith = (journey: Journey, time: Time, interchangeAt: (StopID) => Time): String | Null =>
+  var station = journey["origin"]
+  var ready = time
+  var first = true
+  var problem: String | Null = null
+
+  journey["legs"].for(leg =>
+    if problem == null then
+      if leg["origin"] != station then
+        problem = "a leg starts at ${leg["origin"]}, not ${station}"
+      else
+        match leg
+          has { stopTimes, "trip": ridden } =>
+            val boardable = ready + (if first && ready == time then 0 else interchangeAt(leg["origin"]))
+            val last = stopTimes[length(stopTimes) - 1]
+            if stopTimes[0]["departureTime"] < boardable then
+              problem = "departs ${leg["origin"]} at ${stopTimes[0]["departureTime"]}, before ${boardable}"
+            else if !stopTimes[0]["pickUp"] || !last["dropOff"] then
+              problem = "boards or leaves ${ridden["tripId"]} where it may not"
+            ready = last["arrivalTime"]
+            first = false
+          else => ready = ready + interchangeAt(leg["origin"]) + walked(leg)
+        station = leg["destination"]
+  )
+
+  if problem == null && station != journey["destination"] then
+    return "ends at ${station}, not ${journey["destination"]}"
+
+  return problem
