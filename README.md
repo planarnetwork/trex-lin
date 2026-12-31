@@ -10,7 +10,7 @@ C++ project.
 Additional features not in the paper implementation:
  - Calendars are checked to ensure services are running on the planned date, with the trains of the day
    before which are still running after midnight
- - The origin and destination may be a set of stations
+ - The origin and destination may be [sets of stations](#sets-of-stations)
  - Interchange time at each station is applied
  - Pickup / set down marker of stop times are obeyed
  - Footpaths from `transfers.txt` can be used, including ones which lead on from each other
@@ -160,6 +160,14 @@ withPreparation(both)
 
 `src/index.lin` exports the same names from one place.
 
+### Sets of stations
+
+Either query answers a set of origins and destinations with the best journeys from any of the one to any of
+the other, each naming the stations it uses. A journey does not walk from one origin to another or from
+one destination to another, a train which calls at several origins is boarded at the last, and a station
+in both sets is not a destination. The order the stations are listed in makes no difference. For the best
+journeys to each of several stations, plan once for each and join the results.
+
 ### Journeys
 
 Journeys are in the form
@@ -200,6 +208,8 @@ footpaths are read, all of which is the same here.
 - The date of a query is a `std/datetime` date.
 - Threads are `std/async`'s: there is no worker module and no `createWorker`.
 - A preparation is frozen, so it cannot be written to and is never freed.
+- Where walks all the way to two destinations take as long, the one given does not depend on the order
+  the stations are listed in.
 - `loadPreparation` returns an `Error` for bytes that are not a preparation of the feed.
 - A saved preparation is not interchangeable with the original's.
 - `loadGtfs` takes a path, the bytes of a zip or a stream of them.

@@ -1,5 +1,7 @@
-import { length, push } from "std/array"
-import { filter, for, map, range as iterRange, some } from "std/iter"
+import { contains, length, push, reverse, sort, unique } from "std/array"
+import { every, filter, flatMap, for, map, range as iterRange, reduce, some } from "std/iter"
+import { parseInt32 } from "std/number"
+import { join, split, toString } from "std/string"
 import { expect, run, suite, test, toBe, toSatisfy } from "std/test"
 import { StopID } from "../../lin_modules/gtfs-lin/src/gtfs"
 import { random, randomFeed } from "../../test/unit/random"
@@ -10,6 +12,7 @@ import { Result } from "../journey/connection"
 import { Journey, isTransfer } from "../journey/journey"
 import { DepartAfterQuery, plan } from "../query/depart-after-query"
 import { RangeQuery, plan } from "../query/range-query"
+import { PICK_UP } from "./timetable"
 import { TrexAlgorithm, departAfter, range, trexAlgorithm } from "./trex-algorithm"
 
 val HOUR: Int32 = 3600
@@ -53,7 +56,81 @@ val algorithmOf = (planner: Queries): TrexAlgorithm =>
 
 val times = (results: Result[]): Int32[][] => results.map(r => [r["departure"], r["arrival"], r["trips"]])
 
+val beats = (a: Int32[], b: Int32[]): Boolean => a[0] >= b[0] && a[1] <= b[1] && a[2] <= b[2]
+
+// The results no other beats on departure, arrival and number of trips, as times in one order.
+val unbeaten = (results: Result[]): String[] =>
+  val all = times(results)
+  return all
+    .filter(a => !all.some(b => beats(b, a) && !beats(a, b)))
+    .map(a => a.map(n => n.toString()).join(","))
+    .unique()
+    .sort((a, b) => if a < b then -1 else if a > b then 1 else 0)
+
+val departureOf = (joined: String): Int32 =>
+  val departure = parseInt32(joined.split(",")[0])
+  return if departure is Int32 then departure else 0
+
+// Whether no trip of the journeys calls, after boarding and before alighting, where it could have
+// been boarded at an origin instead.
+val boardsLast = (planner: Queries, origins: Int32[], results: Result[]): Boolean =>
+  val station = planner["data"]["timetable"]["eventStation"]
+  val flags = planner["data"]["timetable"]["eventFlags"]
+
+  return results.every(result =>
+    result["connections"].every(connection =>
+      match connection
+        has { board, alight } =>
+          !iterRange(board + 1, alight).some(e => (flags[e] & PICK_UP) != 0u8 && origins.contains(station[e]))
+        else => true
+    )
+  )
+
 run(suite("TrexAlgorithm", [
+  test("answers a set with the best of its pairs, however it is listed, boarding at the last origin", () =>
+    var found = 0
+    var wrong = 0
+    samples(8, 60, sample =>
+      val from = stationsOf(sample["trex"], sample["origins"]).unique()
+      val to = stationsOf(sample["trex"], sample["destinations"]).unique()
+      val time = sample["time"]
+      val end = time + 3 * HOUR
+      val single = algorithmOf(sample["trex"])
+      val after = single.departAfter(from, to, time)
+      val window = single.range(from, to, time, end)
+      val pairs: [Int32, Int32][] = from.flatMap(o => to.map((d): [Int32, Int32] => [o, d]))
+      val singles = pairs.flatMap(([o, d]) => single.departAfter([o], [d], time))
+      val walk = singles
+        .filter(r => r["trips"] == 0)
+        .reduce(
+          48 * HOUR,
+          (least, r) => if r["arrival"] - time < least then r["arrival"] - time else least
+        )
+      // the pairs' journeys of the rest of the day, since one leaving after the window can beat one in
+      // it, without those a walk between another pair beats
+      val later = unbeaten(pairs
+        .flatMap(([o, d]) => single.range([o], [d], time, 48 * HOUR))
+        .filter(r => r["arrival"] < r["departure"] + walk))
+      if unbeaten(after) != unbeaten(singles) then
+        wrong = wrong + 1
+
+      if unbeaten(window) != later.filter(r => departureOf(r) <= end) then
+        wrong = wrong + 1
+
+      if single.departAfter(from.reverse(), to.reverse(), time) != after || single.range(from.reverse(), to.reverse(), time, end) != window then
+        wrong = wrong + 1
+
+      if !boardsLast(sample["trex"], from, after) || !boardsLast(sample["trex"], from, window) then
+        wrong = wrong + 1
+
+      found = found + length(after) + length(window)
+    )
+    return [
+      expect(wrong).toBe(0),
+      expect(found).toSatisfy(n => n > 500)
+    ]
+  ),
+
   test("finds the arrivals of Trip-Based routing", () =>
     var found = 0
     val differences: Int32[][][] = []
