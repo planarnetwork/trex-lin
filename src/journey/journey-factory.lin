@@ -7,7 +7,7 @@ import { nameOf } from "../gtfs/stop-table"
 import { footpathsOf } from "../trex/footpaths"
 import { TrexData } from "../trex/preparation"
 import { Connection, Ride } from "./connection"
-import { AnyLeg, Journey, Transfer } from "./journey"
+import { AnyLeg, Journey, TimetableLeg, Transfer } from "./journey"
 
 export type JourneyFactory = { "data": TrexData }
 
@@ -37,7 +37,7 @@ val toTransfers = (data: TrexData, walk: Int32): AnyLeg[] =>
 
 // The stop times of a leg are the feed's own, so a leg between two stations still says which
 // platform it uses at each end. Those of a trip of the day before are put on the clock of the date.
-val toLeg = (data: TrexData, ride: Ride): AnyLeg =>
+val toLeg = (data: TrexData, ride: Ride): TimetableLeg =>
   val gtfs = data["gtfs"]
   val timetable = data["timetable"]
   val board = ride["board"]

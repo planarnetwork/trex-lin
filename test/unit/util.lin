@@ -1,5 +1,4 @@
 import { push } from "std/array"
-import { frozen } from "std/async"
 import { Date } from "std/datetime"
 import { for, map } from "std/iter"
 import { StopID, Stop, StopTime, Time, Transfer, Trip, NO_END_TIME } from "../../lin_modules/gtfs-lin/src/gtfs"
@@ -25,17 +24,17 @@ export val allDays = [
 
 export val everyDay = newService(20190101, 20991231, allDays, {})
 
-export val TUESDAY: Date = frozen({
+export val TUESDAY: Date = {
   "year": 2026,
   "month": 9,
   "day": 8
-})
+}
 
-export val WEDNESDAY: Date = frozen({
+export val WEDNESDAY: Date = {
   "year": 2026,
   "month": 9,
   "day": 9
-})
+}
 
 // A call at a stop, arriving and departing at the same time.
 export val st = (stop: StopID, time: Time): StopTime =>
