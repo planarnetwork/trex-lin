@@ -1,0 +1,170 @@
+// A date is prepared with only the footpaths open on it.
+
+import { map } from "std/iter"
+import { Date } from "std/datetime"
+import { expect, run, suite, test, toBe } from "std/test"
+import { Transfer } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { byOrigin, emptyFeed, gtfsOf, journeysOf, legsOf, prepared, st, trip, walk } from "../../test/unit/util"
+import { journeyFactory } from "../journey/journey-factory"
+import { departAfterQuery, plan } from "./depart-after-query"
+import { rangeQuery, plan } from "./range-query"
+import { trex } from "./trex"
+
+// 2026: 8 September is a Tuesday, 11 a Friday, 12 a Saturday
+val TUESDAY: Date = {
+  "year": 2026,
+  "month": 9,
+  "day": 8
+}
+val WEDNESDAY: Date = {
+  "year": 2026,
+  "month": 9,
+  "day": 9
+}
+val THURSDAY: Date = {
+  "year": 2026,
+  "month": 9,
+  "day": 10
+}
+val FRIDAY: Date = {
+  "year": 2026,
+  "month": 9,
+  "day": 11
+}
+val SATURDAY: Date = {
+  "year": 2026,
+  "month": 9,
+  "day": 12
+}
+
+val weekend = [
+  true,
+  false,
+  false,
+  false,
+  false,
+  false,
+  true
+]
+val fridays = [
+  false,
+  false,
+  false,
+  false,
+  false,
+  true,
+  false
+]
+
+val link = (duration: Int32): Transfer => walk("B", "C", duration)
+
+// The legs and arrivals of the journeys from A to D, by a depart after query and by a range query
+val planned = (transfers: Transfer[], date: Date, first: Int32 = 1000): String[][][] =>
+  val data = prepared(
+    gtfsOf({
+      ...emptyFeed,
+      "trips": [
+        trip("1", [
+          st("A", first),
+          st("B", first + 100)
+        ]),
+        trip("2", [
+          st("C", first + 1000),
+          st("D", first + 1100)
+        ])
+      ],
+      "transfers": byOrigin(transfers)
+    }),
+    {},
+    date
+  )
+  val planner = trex(data)
+  val factory = journeyFactory(data)
+
+  return [
+    journeysOf(departAfterQuery(planner, factory).plan(["A"], ["D"], date, 900)).map(legsOf),
+    journeysOf(rangeQuery(planner, factory).plan(["A"], ["D"], date)).map(legsOf)
+  ]
+
+val through = [
+  ["1:A-B", "walk:B-C", "2:C-D"]
+]
+val open = [through, through]
+val closed: String[][][] = [[], []]
+
+// How long the walk of the journey takes
+val walked = (transfers: Transfer[], date: Date): Int32[] =>
+  val data = prepared(
+    gtfsOf({
+      ...emptyFeed,
+      "trips": [
+        trip("1", [
+          st("A", 1000),
+          st("B", 1100)
+        ]),
+        trip("2", [
+          st("C", 2000),
+          st("D", 2100)
+        ])
+      ],
+      "transfers": byOrigin(transfers)
+    }),
+    {},
+    date
+  )
+  val query = departAfterQuery(trex(data), journeyFactory(data))
+
+  return journeysOf(query.plan(["A"], ["D"], date, 900)).map(journey =>
+    match journey["legs"][1]
+      has { duration } => duration
+      else => 0
+  )
+
+run(suite("dated transfers", [
+  test("takes a weekend footpath on a Saturday and not on a Tuesday", () =>
+    [
+      expect(planned([{ ...link(60), "days": weekend }], TUESDAY)).toBe(closed),
+      expect(planned([{ ...link(60), "days": weekend }], SATURDAY)).toBe(open)
+    ]
+  ),
+
+  test("takes a footpath from its first date", () =>
+    [
+      expect(planned([{ ...link(60), "startDate": 20260909 }], TUESDAY)).toBe(closed),
+      expect(planned([{ ...link(60), "startDate": 20260909 }], WEDNESDAY)).toBe(open)
+    ]
+  ),
+
+  test("takes a footpath up to its last date", () =>
+    [
+      expect(planned([{ ...link(60), "endDate": 20260909 }], WEDNESDAY)).toBe(open),
+      expect(planned([{ ...link(60), "endDate": 20260909 }], THURSDAY)).toBe(closed)
+    ]
+  ),
+
+  test("takes whichever of two rows is open", () =>
+    val rows: Transfer[] = [
+      { ...link(60), "endDate": 20260908 },
+      { ...link(90), "startDate": 20260909 }
+    ]
+    return [
+      expect(walked(rows, TUESDAY)).toBe([60]),
+      expect(walked(rows, WEDNESDAY)).toBe([90])
+    ]
+  ),
+
+  test("takes an unlimited footpath every day", () =>
+    [
+      expect(planned([link(60)], TUESDAY)).toBe(open),
+      expect(planned([link(60)], SATURDAY)).toBe(open)
+    ]
+  ),
+
+  // walking after midnight on a search of Friday is still a Friday footpath
+  test("uses the date prepared for a walk after midnight", () =>
+    [
+      expect(planned([{ ...link(60), "days": fridays }], FRIDAY, 86000)[0]).toBe(through),
+      expect(planned([{ ...link(60), "days": weekend }], FRIDAY, 86000)[0]).toBe(closed[0])
+    ]
+  )
+]))

@@ -183,6 +183,7 @@ Prepared for 20270112, not 20270113: prepare that date to plan on it
 
 It holds:
 
+ - the footpaths open on that date, which are walked after midnight too
  - every trip whose service runs on that date, including the hours of it after midnight
  - every trip of the day before which is still running after midnight, on the clock of the date, so
    00:10 is `600`
