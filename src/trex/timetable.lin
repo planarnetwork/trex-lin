@@ -64,7 +64,7 @@ export val buildTimetable = (gtfs: GtfsData, date: DateNumber, previousDay: Bool
   if previousDay then
     running(gtfs, addDays(date, -1), 0 - DAY).for(instance => instances.push(instance))
 
-  return layOut(gtfs, groupLines(gtfs, instances))
+  return layOut(gtfs, groupLines(gtfs, instances), buildWalks(gtfs, date))
 
 val running = (gtfs: GtfsData, date: DateNumber, shift: Int32): Instance[] =>
   val dow = getDayOfWeek(date)
@@ -129,7 +129,7 @@ val flagsOf = (calls: StopTime[], position: Int32): UInt8 =>
   val setDown = if call["dropOff"] && position > 0 then SET_DOWN else 0u8
   return pickUp | setDown
 
-val layOut = (gtfs: GtfsData, lines: Instance[][]): Timetable | Error =>
+val layOut = (gtfs: GtfsData, lines: Instance[][], walks: Walks): Timetable | Error =>
   val calls = gtfs["calls"]
   val callStations = gtfs["callStations"]
   val stations = gtfs["stopTable"].size()
@@ -241,7 +241,7 @@ val layOut = (gtfs: GtfsData, lines: Instance[][]): Timetable | Error =>
     "boardingStart": boardingStart,
     "boardingLine": boardingLine,
     "boardingPosition": boardingPosition,
-    "walks": buildWalks(gtfs)
+    "walks": walks
   }
 
 export val longestTrip = (timetable: Timetable): Int32 =>

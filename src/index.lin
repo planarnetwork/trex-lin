@@ -6,6 +6,7 @@
 
 import { DateNumber as DateNumber0, StopID as StopID0, StopTime as StopTime0, Time as Time0, Transfer as Transfer0, Trip as Trip0 } from "../lin_modules/gtfs-lin/src/gtfs"
 import { GTFSFeed as GTFSFeed0 } from "../lin_modules/gtfs-lin/src/gtfs-loader"
+import { isTransferOpen as isTransferOpen0 } from "../lin_modules/gtfs-lin/src/service"
 import { GtfsData as GtfsData0, Position as Position0, toGtfsData as toGtfsData0, loadGtfs as readGtfs } from "./gtfs/gtfs-loader"
 import { StopIdx as StopIdx0, StopTable as StopTable0, UNKNOWN_STOP as UNKNOWN_STOP0, stopTable as stopTable0, intern as intern0, indexOf as indexOf0, nameOf as nameOf0, size as size0 } from "./gtfs/stop-table"
 import { PrepareOptions as PrepareOptions0, TrexData as TrexData0, prepare as prepare0, savePreparation as savePreparation0, loadPreparation as loadPreparation0 } from "./trex/preparation"
@@ -37,6 +38,8 @@ export type GtfsData = GtfsData0
 export type Position = Position0
 
 export val toGtfsData = toGtfsData0
+
+export val isTransferOpen = isTransferOpen0
 
 export val loadGtfs = (path: String): GtfsData | Error => readGtfs(path)
 

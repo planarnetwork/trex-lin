@@ -5,9 +5,14 @@
 // station it leaves and then its own duration, and boarding at the end takes the interchange time
 // there. A walk's duration is that total without the last, and its legs are the footpaths on the
 // shortest way.
+//
+// Given a date, only the footpaths open on it are walked.
 
 import { arrayAllocateFilled, length, push, removeAt, reverse, slice, sortBy } from "std/array"
 import { for, find, map, range, some, while } from "std/iter"
+import { DateNumber } from "../../lin_modules/gtfs-lin/src/gtfs"
+import { getDayOfWeek } from "../../lin_modules/gtfs-lin/src/date-util"
+import { isTransferOpen } from "../../lin_modules/gtfs-lin/src/service"
 import { StopIdx, indexOf, size } from "../gtfs/stop-table"
 import { GtfsData } from "../gtfs/gtfs-loader"
 
@@ -22,7 +27,7 @@ type Edge = { "to": StopIdx, "cost": Int32, "footpath": Int32 }
 // reached has a cost of -1.
 type Paths = { "cost": Int32[], "last": Int32[], "reached": Int32[], "open": Int32[] }
 
-export val buildWalks = (gtfs: GtfsData): Walks =>
+export val buildWalks = (gtfs: GtfsData, date: DateNumber | Null = null): Walks =>
   val stops = gtfs["stopTable"]
   val stations = stops.size()
   val interchange = gtfs["interchange"]
@@ -31,7 +36,11 @@ export val buildWalks = (gtfs: GtfsData): Walks =>
     return out
   )
 
+  val dow = if date == null then 0 else getDayOfWeek(date)
+
   gtfs["transfers"].for((transfer, footpath) =>
+    if date != null && !isTransferOpen(transfer, date, dow) then return
+
     val from = stops.indexOf(transfer["origin"])
     edges[from].push({
       "to": stops.indexOf(transfer["destination"]),
